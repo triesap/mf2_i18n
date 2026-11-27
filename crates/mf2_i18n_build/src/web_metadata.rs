@@ -160,7 +160,7 @@ pub fn render_web_typescript_metadata_types(
     };
 
     format!(
-        "export const DEFAULT_LOCALE = {} as const;\nexport const SUPPORTED_LOCALES = [{}] as const;\nexport type Locale = typeof SUPPORTED_LOCALES[number];\nexport const MESSAGE_NAMESPACES = [{}] as const;\nexport type Namespace = typeof MESSAGE_NAMESPACES[number];\nexport type MessageId =\n{};\nexport type MessageArgsById = {};\nexport type ArgsFor<TMessageId extends MessageId> = MessageArgsById[TMessageId];\n",
+        "export const DEFAULT_LOCALE = {} as const;\nexport const SUPPORTED_LOCALES = [{}] as const;\nexport type Locale = typeof SUPPORTED_LOCALES[number];\nexport const MESSAGE_NAMESPACES = [{}] as const;\nexport type Namespace = typeof MESSAGE_NAMESPACES[number];\nexport type MessageId =\n{};\nexport type MessageArgsById = {};\nexport type ArgsFor<TMessageId extends MessageId> = MessageArgsById[TMessageId];\nexport type Mf2DateTimeArg = {{ readonly type: \"datetime\"; readonly unixMilliseconds: number; readonly unixSeconds?: never }} | {{ readonly type: \"datetime\"; readonly unixSeconds: number; readonly unixMilliseconds?: never }};\nexport type Mf2CurrencyArg = {{ readonly type: \"currency\"; readonly value: number; readonly code: string }};\nexport type Mf2RuntimeArg = string | number | boolean | Mf2DateTimeArg | Mf2CurrencyArg;\n",
         json_string(default_locale),
         render_string_array(supported_locales),
         render_string_array(namespaces),
@@ -205,10 +205,10 @@ fn render_arg_type(arg_type: &ArgType) -> &'static str {
         ArgType::String => "string",
         ArgType::Number => "number",
         ArgType::Bool => "boolean",
-        ArgType::DateTime => "Date | string | number",
-        ArgType::Unit => "{ readonly value: number; readonly unit: string }",
-        ArgType::Currency => "{ readonly value: number; readonly currency: string }",
-        ArgType::Any => "unknown",
+        ArgType::DateTime => "Mf2DateTimeArg",
+        ArgType::Unit => "never",
+        ArgType::Currency => "Mf2CurrencyArg",
+        ArgType::Any => "Mf2RuntimeArg",
     }
 }
 
@@ -323,11 +323,19 @@ mod tests {
             id: "common.count".to_string(),
             namespace: "common".to_string(),
             message_path: "count".to_string(),
-            args: vec![super::WebMessageArg {
-                name: "count".to_string(),
-                arg_type: ArgType::Number,
+            args: [
+                ("count", ArgType::Number),
+                ("instant", ArgType::DateTime),
+                ("amount", ArgType::Currency),
+                ("unit", ArgType::Unit),
+            ]
+            .into_iter()
+            .map(|(name, arg_type)| super::WebMessageArg {
+                name: name.to_string(),
+                arg_type,
                 required: true,
-            }],
+            })
+            .collect(),
         }];
 
         let types = super::render_web_typescript_metadata_types(
@@ -340,6 +348,9 @@ mod tests {
         assert!(types.contains("export type MessageId"));
         assert!(types.contains("\"common.count\""));
         assert!(types.contains("readonly \"count\": number"));
+        assert!(types.contains("readonly \"instant\": Mf2DateTimeArg"));
+        assert!(types.contains("readonly \"amount\": Mf2CurrencyArg"));
+        assert!(types.contains("readonly \"unit\": never"));
     }
 
     #[test]

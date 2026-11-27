@@ -25,8 +25,8 @@ export type Mf2Arg =
   | string
   | number
   | boolean
-  | { type: "datetime"; unixMilliseconds: number }
-  | { type: "datetime"; unixSeconds: number }
+  | { type: "datetime"; unixMilliseconds: number; unixSeconds?: never }
+  | { type: "datetime"; unixSeconds: number; unixMilliseconds?: never }
   | { type: "currency"; value: number; code: string };
 "#;
 

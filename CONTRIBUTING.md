@@ -42,6 +42,12 @@ URLs in the browser. Set `require_complete_catalogs = true` on a hybrid target
 to require every selected catalog to match the default message IDs, arguments,
 and static or runtime delivery mode.
 
+Web date/time arguments use a tagged `datetime` object with exactly one of
+`unixMilliseconds` and `unixSeconds`. Currency arguments use a tagged `currency`
+object with `value` and `code`. Use an explicit time zone in date messages that
+must render identically on the server and in a browser. The web binding currently
+rejects unit arguments and the generated types mark them as `never`.
+
 ## Publishing
 
 Publishing is maintainer-only, local, and contract-gated.
