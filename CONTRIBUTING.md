@@ -26,6 +26,22 @@ This repository contains Rust and pnpm workspaces. Typical tasks:
 - put deeper integration details under `docs/`
 - keep public terminology simple and consistent across the repo
 
+## Hybrid web targets
+
+Astro and SvelteKit can consume the same generated hybrid module. Use
+`prepareTranslator(locale, namespaces, loadRuntime)` to preload messages and
+receive a synchronous, typed `t`. The runtime loader is called only for
+namespaces with formatted messages. `requiredPackAssets(locale)` lists the
+locale and its declared parent packs. Pass those verified assets, the manifest,
+and the ID map to `Mf2Runtime.fromLocaleParts` from the web WASM package.
+
+Generate the WASM package with `wasm-pack build crates/mf2_i18n_wasm --target web
+--locked`. Use the same pinned source revision for the WASM package and the
+compiler. The application supplies bundled bytes during SSR and versioned asset
+URLs in the browser. Set `require_complete_catalogs = true` on a hybrid target
+to require every selected catalog to match the default message IDs, arguments,
+and static or runtime delivery mode.
+
 ## Publishing
 
 Publishing is maintainer-only, local, and contract-gated.

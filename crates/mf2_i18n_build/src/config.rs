@@ -146,6 +146,8 @@ pub struct WebTargetConfig {
     pub release_id: Option<String>,
     #[serde(default)]
     pub stale_policy: Option<WebStalePolicy>,
+    #[serde(default)]
+    pub require_complete_catalogs: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -573,6 +575,7 @@ impl WebTargetConfig {
             generated_at: None,
             release_id: None,
             stale_policy: None,
+            require_complete_catalogs: false,
         }
     }
 

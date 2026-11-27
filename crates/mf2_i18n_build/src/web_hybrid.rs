@@ -179,6 +179,10 @@ pub enum HybridWebBuildError {
     MissingTarget(String),
     #[error("web target {target} must use hybrid mode")]
     UnsupportedTargetMode { target: String },
+    #[error(
+        "hybrid locale {locale} must match the default locale's message IDs, arguments, and delivery modes"
+    )]
+    IncompleteCatalog { locale: String },
 }
 
 pub fn build_hybrid_web_target(
@@ -213,6 +217,27 @@ pub fn build_hybrid_web_target(
         loaded_catalogs.catalogs().keys().cloned().collect(),
         &target.locales,
     );
+    if target.require_complete_catalogs {
+        let locales = if target.locales.is_empty() {
+            &supported_locales
+        } else {
+            &target.locales
+        };
+        for locale in locales.iter().filter(|locale| **locale != default_locale) {
+            let catalog = loaded_catalogs.catalog(locale).ok_or_else(|| {
+                HybridWebBuildError::IncompleteCatalog {
+                    locale: locale.clone(),
+                }
+            })?;
+            if collect_web_message_metadata(locale, catalog, namespace_filter)? != message_metadata
+                || classify_hybrid_messages(locale, catalog, namespace_filter)? != message_plan
+            {
+                return Err(HybridWebBuildError::IncompleteCatalog {
+                    locale: locale.clone(),
+                });
+            }
+        }
+    }
     let static_message_ids = message_plan
         .static_messages
         .iter()
@@ -358,7 +383,10 @@ fn runtime_assets_from_manifest(
             kind: entry.kind.clone(),
             hash: entry.hash.clone(),
             size: entry.size,
-            parent: entry.parent.clone(),
+            parent: entry
+                .parent
+                .clone()
+                .or_else(|| manifest.micro_locales.as_ref()?.get(locale).cloned()),
         })
         .collect::<Vec<_>>();
 
@@ -530,6 +558,9 @@ fn render_hybrid_loaders(
         r#"const runtimeCache = new Map<string, Promise<Mf2RuntimeInstance>>();
 const jsonCache = new Map<string, Promise<unknown>>();
 const packCache = new Map<string, Promise<Uint8Array>>();
+const namespacesByLength = [...MESSAGE_NAMESPACES].sort((a, b) => b.length - a.length);
+const staticNamespaces = new Set(HYBRID_ASSETS.staticMessageIds.map(namespaceForMessage));
+const runtimeNamespaces = new Set(HYBRID_ASSETS.runtimeMessageIds.map(namespaceForMessage));
 
 export function isStaticMessage(messageId: MessageId): boolean {
   return HYBRID_ASSETS.staticMessageIds.includes(messageId);
@@ -565,6 +596,7 @@ export async function loadStaticMessages(locale: Locale, namespace: Namespace, o
   const promise = entry.loader();
   if (options.cache !== false) {
     jsonCache.set(cacheKey, promise);
+    void promise.catch(() => jsonCache.delete(cacheKey));
   }
   return promise;
 }
@@ -619,6 +651,20 @@ export function packAsset(locale: Locale): RuntimeWebPackAsset {
     throw new Error(`missing MF2 runtime pack for ${locale}`);
   }
   return pack;
+}
+
+export function requiredPackAssets(locale: Locale): readonly RuntimeWebPackAsset[] {
+  const assets: RuntimeWebPackAsset[] = [];
+  let current: Locale | undefined = locale;
+  while (current !== undefined) {
+    if (assets.some((entry) => entry.locale === current)) {
+      throw new Error(`cyclic MF2 runtime pack parents for ${locale}`);
+    }
+    const asset = packAsset(current);
+    assets.push(asset);
+    current = asset.parent;
+  }
+  return assets;
 }
 
 export function packUrl(locale: Locale, baseUrl = ""): string {
@@ -690,11 +736,40 @@ export async function format<TMessageId extends MessageId>(
 }
 
 function namespaceForMessage(messageId: MessageId): Namespace {
-  const namespace = [...MESSAGE_NAMESPACES].sort((left, right) => right.length - left.length).find((value) => messageId.startsWith(`${value}.`));
+  const namespace = namespacesByLength.find((value) => messageId.startsWith(`${value}.`));
   if (!namespace) {
     throw new Error(`missing MF2 namespace for ${messageId}`);
   }
   return namespace;
+}
+
+export async function prepareTranslator(
+  locale: Locale,
+  namespaces: readonly Namespace[],
+  loadRuntime: (locale: Locale) => Promise<Mf2RuntimeInstance>,
+) {
+  const selected = new Set(namespaces);
+  const needsRuntime = [...selected].some((ns) => runtimeNamespaces.has(ns));
+  const [runtime, bundles] = await Promise.all([
+    needsRuntime ? loadRuntime(locale) : undefined,
+    Promise.all([...selected].filter((ns) => staticNamespaces.has(ns)).map(async (ns) =>
+      [ns, await loadStaticMessages(locale, ns)] as const,
+    )),
+  ]);
+  const messages = new Map(bundles);
+
+  return Object.freeze({
+    locale,
+    t<T extends MessageId>(id: T, ...args: ArgsFor<T> extends undefined ? [] : [ArgsFor<T>]): string {
+      const namespace = namespaceForMessage(id);
+      if (!selected.has(namespace)) throw new Error(`MF2 namespace ${namespace} was not prepared`);
+      const bundle = messages.get(namespace);
+      const literal = bundle && readStaticMessage(bundle, namespace, id);
+      if (literal !== undefined) return literal;
+      if (runtime && isRuntimeMessage(id)) return runtime.format(locale, id, args[0] ?? {});
+      throw new Error(`missing MF2 message ${id} for ${locale}`);
+    },
+  });
 }
 
 function readStaticMessage(messages: StaticMessages, namespace: Namespace, messageId: MessageId): string | undefined {
@@ -901,6 +976,42 @@ default_locale = \"en\"\nsource_dirs = [\"locales\"]\nproject_salt_path = \"id_s
         )
         .expect("config");
         config_path
+    }
+
+    #[test]
+    fn complete_catalogs_reject_missing_messages_and_argument_drift() {
+        let root = temp_dir("complete");
+        let config = write_fixture(&root);
+        let source = fs::read_to_string(&config).expect("config");
+        fs::write(
+            &config,
+            format!("{source}require_complete_catalogs = true\n"),
+        )
+        .expect("strict config");
+        let options = HybridWebBuildOptions::new(&config, "hybrid");
+        build_hybrid_web_target(&options).expect("complete catalogs");
+
+        let spanish = root.join("locales/es/common.json");
+        write_catalog(&spanish, &[("home.title", "Hola")]);
+        assert!(matches!(
+            build_hybrid_web_target(&options),
+            Err(super::HybridWebBuildError::Catalogs(
+                super::ProjectCatalogError::CatalogKeyMismatch { .. }
+            ))
+        ));
+
+        write_catalog(
+            &spanish,
+            &[
+                ("home.title", "Hola"),
+                ("cart.count", "{ $quantity :number } articulos"),
+            ],
+        );
+        assert!(matches!(
+            build_hybrid_web_target(&options),
+            Err(super::HybridWebBuildError::IncompleteCatalog { locale }) if locale == "es"
+        ));
+        fs::remove_dir_all(root).expect("cleanup");
     }
 
     #[test]

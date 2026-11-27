@@ -195,7 +195,43 @@ impl Runtime {
     }
 
     pub fn from_parts(parts: RuntimeParts) -> RuntimeResult<Self> {
+        Self::from_parts_with_locale(parts, None)
+    }
+
+    /// Load one locale and its declared parent chain from a full manifest.
+    /// This instance negotiates only the selected locale. Parent packs are
+    /// available for message fallback, and every loaded pack is verified.
+    pub fn from_locale_parts(parts: RuntimeParts, locale: &str) -> RuntimeResult<Self> {
+        Self::from_parts_with_locale(parts, Some(locale))
+    }
+
+    fn from_parts_with_locale(parts: RuntimeParts, locale: Option<&str>) -> RuntimeResult<Self> {
         validate_manifest(&parts.manifest, &parts.packs)?;
+        let parents = parent_map(&parts.manifest)?;
+        let supported = parts
+            .manifest
+            .supported_locales
+            .iter()
+            .map(|tag| LanguageTag::parse(tag))
+            .collect::<Result<Vec<_>, _>>()?;
+        let (default_locale, supported, required) = if let Some(locale) = locale {
+            let selected = LanguageTag::parse(locale)?;
+            if !supported
+                .iter()
+                .any(|tag| tag.normalized() == selected.normalized())
+            {
+                return Err(RuntimeError::MissingLocale(locale.to_owned()));
+            }
+            let required = parent_chain(&parents, selected.normalized())?;
+            (selected.clone(), vec![selected], required)
+        } else {
+            let default_locale = LanguageTag::parse(&parts.manifest.default_locale)?;
+            let required = supported
+                .iter()
+                .map(|tag| tag.normalized().to_owned())
+                .collect();
+            (default_locale, supported, required)
+        };
         let id_map = IdMap::from_bytes(&parts.id_map_json)?;
         let expected_hash = parse_sha256(&parts.manifest.id_map_hash)?;
         let actual_hash = id_map.hash()?;
@@ -203,10 +239,12 @@ impl Runtime {
             return Err(RuntimeError::InvalidIdMap);
         }
 
-        let parents = parent_map(&parts.manifest)?;
         let mut packs = BTreeMap::new();
         for locale in &parts.manifest.supported_locales {
             let normalized_locale = normalize_locale(locale)?;
+            if !required.contains(&normalized_locale) {
+                continue;
+            }
             let entry = parts
                 .manifest
                 .mf2_packs
@@ -218,12 +256,6 @@ impl Runtime {
                 .ok_or_else(|| RuntimeError::MissingPack(locale.clone()))?;
             let pack = load_pack_bytes(locale, entry, &expected_hash, bytes)?;
             packs.insert(normalized_locale, pack);
-        }
-
-        let default_locale = LanguageTag::parse(&parts.manifest.default_locale)?;
-        let mut supported = Vec::new();
-        for locale in &parts.manifest.supported_locales {
-            supported.push(LanguageTag::parse(locale)?);
         }
 
         Ok(Self {
@@ -357,9 +389,6 @@ fn validate_manifest(manifest: &Manifest, packs: &BTreeMap<String, Vec<u8>>) -> 
         if !manifest.mf2_packs.contains_key(locale) {
             return Err(RuntimeError::MissingPack(locale.clone()));
         }
-        if !packs.contains_key(locale) {
-            return Err(RuntimeError::MissingPack(locale.clone()));
-        }
     }
 
     let default_locale = normalize_locale(&manifest.default_locale)?;
@@ -443,7 +472,27 @@ fn parent_map(manifest: &Manifest) -> RuntimeResult<BTreeMap<String, String>> {
         }
     }
 
+    for locale in parents.keys() {
+        parent_chain(&parents, locale)?;
+    }
     Ok(parents)
+}
+
+fn parent_chain(
+    parents: &BTreeMap<String, String>,
+    locale: &str,
+) -> RuntimeResult<BTreeSet<String>> {
+    let mut chain = BTreeSet::new();
+    let mut current = Some(locale);
+    while let Some(tag) = current {
+        if !chain.insert(tag.to_owned()) {
+            return Err(RuntimeError::InvalidManifest(format!(
+                "cyclic pack parents for {locale}"
+            )));
+        }
+        current = parents.get(tag).map(String::as_str);
+    }
+    Ok(chain)
 }
 
 fn load_pack_bytes(
@@ -785,12 +834,27 @@ mod tests {
             signing: None,
         };
 
-        let runtime =
-            Runtime::from_parts(RuntimeParts::new(manifest, id_map_json, packs)).expect("runtime");
+        let parts = RuntimeParts::new(manifest, id_map_json, packs);
+        let runtime = Runtime::from_parts(parts.clone()).expect("runtime");
         let output = runtime
             .format_with_backend("en-x-test", "home.title", &Args::new(), &BasicFormatBackend)
             .expect("format");
         assert_eq!(output, "test");
+
+        let mut scoped = parts;
+        scoped.manifest.supported_locales.push("fr".to_owned());
+        scoped
+            .manifest
+            .mf2_packs
+            .insert("fr".to_owned(), pack_entry("base", "fr", None, &[]));
+        let runtime =
+            Runtime::from_locale_parts(scoped.clone(), "en-x-test").expect("scoped runtime");
+        assert_eq!(runtime.supported_locales().len(), 1);
+        assert!(runtime.default_locale().eq_ignore_ascii_case("en-x-test"));
+        assert_eq!(runtime.packs.len(), 2);
+        scoped.packs.remove("en");
+        assert!(matches!(Runtime::from_locale_parts(scoped, "en-x-test"),
+            Err(RuntimeError::MissingPack(locale)) if locale == "en"));
     }
 
     #[test]

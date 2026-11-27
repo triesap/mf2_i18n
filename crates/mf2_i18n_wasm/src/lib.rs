@@ -40,7 +40,13 @@ impl Mf2Runtime {
     #[wasm_bindgen(js_name = fromParts)]
     pub fn from_parts(input: JsValue) -> Result<Mf2Runtime, JsValue> {
         let raw = raw_parts_from_js(&input).map_err(binding_error)?;
-        Self::from_raw_parts(raw).map_err(binding_error)
+        Self::from_raw_parts(raw, None).map_err(binding_error)
+    }
+
+    #[wasm_bindgen(js_name = fromLocaleParts)]
+    pub fn from_locale_parts(locale: &str, input: JsValue) -> Result<Mf2Runtime, JsValue> {
+        let raw = raw_parts_from_js(&input).map_err(binding_error)?;
+        Self::from_raw_parts(raw, Some(locale)).map_err(binding_error)
     }
 
     #[wasm_bindgen(js_name = defaultLocale)]
@@ -83,12 +89,18 @@ impl Mf2Runtime {
 }
 
 impl Mf2Runtime {
-    fn from_raw_parts(parts: RawRuntimeParts) -> Result<Self, WasmBindingError> {
+    fn from_raw_parts(
+        parts: RawRuntimeParts,
+        locale: Option<&str>,
+    ) -> Result<Self, WasmBindingError> {
         let manifest: Manifest = serde_json::from_slice(&parts.manifest_json)
             .map_err(|source| WasmBindingError::Json("manifest", source.to_string()))?;
-        let runtime =
-            Runtime::from_parts(RuntimeParts::new(manifest, parts.id_map_json, parts.packs))
-                .map_err(WasmBindingError::from)?;
+        let parts = RuntimeParts::new(manifest, parts.id_map_json, parts.packs);
+        let runtime = match locale {
+            Some(locale) => Runtime::from_locale_parts(parts, locale),
+            None => Runtime::from_parts(parts),
+        }
+        .map_err(WasmBindingError::from)?;
         Ok(Self { runtime })
     }
 
@@ -577,11 +589,14 @@ default_locale = \"en\"\nsource_dirs = [\"locales\"]\nproject_salt_path = \"id_s
             "en".to_owned(),
             fs::read(output.packs_dir().join("en.mf2pack")).expect("pack"),
         );
-        let runtime = Mf2Runtime::from_raw_parts(RawRuntimeParts {
-            manifest_json,
-            id_map_json,
-            packs,
-        })
+        let runtime = Mf2Runtime::from_raw_parts(
+            RawRuntimeParts {
+                manifest_json,
+                id_map_json,
+                packs,
+            },
+            None,
+        )
         .expect("runtime");
         (root, runtime)
     }
