@@ -6,9 +6,10 @@ use mf2_i18n_core::{
 };
 use thiserror::Error;
 
+use crate::lexer::Span;
 use crate::parser::{
-    CaseKey as AstCaseKey, Expr, FormatterOptionExpr, FormatterOptionExprValue, Message, Segment,
-    SelectKind, VarExpr,
+    CaseKey as AstCaseKey, Expr, FormatterExpr, FormatterOptionExpr, FormatterOptionExprValue,
+    Message, Segment, SelectKind, VarExpr,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -57,6 +58,17 @@ impl Compiler {
                 Segment::Expr(expr) => match expr {
                     Expr::Variable(var) => self.compile_var(var)?,
                     Expr::Select(select) => self.compile_select(select)?,
+                    Expr::FormattedNumber {
+                        value,
+                        formatter,
+                        span,
+                    } => {
+                        let nidx = self.program.number_pool.len() as u32;
+                        self.program.number_pool.push(*value);
+                        self.program.opcodes.push(Opcode::PushNum { nidx });
+                        self.compile_formatter(formatter, span)?;
+                        self.program.opcodes.push(Opcode::EmitStack);
+                    }
                 },
             }
         }
@@ -75,21 +87,30 @@ impl Compiler {
         }
         self.program.opcodes.push(Opcode::PushArg { aidx });
         if let Some(formatter) = &var.formatter {
-            let fid = formatter_id(&formatter.name, var.span.line, var.span.column)?;
-            let opt_start = self.program.formatter_options.len() as u32;
-            for option in &formatter.options {
-                self.program
-                    .push_formatter_option(compile_formatter_option(option));
-            }
-            let opt_count =
-                u16::try_from(formatter.options.len()).expect("formatter option count exceeds u16");
-            self.program.opcodes.push(Opcode::CallFmt {
-                fid,
-                opt_start,
-                opt_count,
-            });
+            self.compile_formatter(formatter, &var.span)?;
         }
         self.program.opcodes.push(Opcode::EmitStack);
+        Ok(())
+    }
+
+    fn compile_formatter(
+        &mut self,
+        formatter: &FormatterExpr,
+        span: &Span,
+    ) -> Result<(), CompileError> {
+        let fid = formatter_id(&formatter.name, span.line, span.column)?;
+        let opt_start = self.program.formatter_options.len() as u32;
+        for option in &formatter.options {
+            self.program
+                .push_formatter_option(compile_formatter_option(option));
+        }
+        let opt_count =
+            u16::try_from(formatter.options.len()).expect("formatter option count exceeds u16");
+        self.program.opcodes.push(Opcode::CallFmt {
+            fid,
+            opt_start,
+            opt_count,
+        });
         Ok(())
     }
 

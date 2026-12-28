@@ -611,6 +611,15 @@ fn plain_text_from_ast(
     for segment in &message.segments {
         match segment {
             Segment::Text { value, .. } => output.push_str(value),
+            Segment::Expr(Expr::FormattedNumber { span, .. }) => {
+                return Err(WebJsonExportError::UnsupportedMessage {
+                    locale: locale.to_owned(),
+                    key: source.qualified_key.clone(),
+                    kind: WebJsonUnsupportedKind::Formatter,
+                    line: span.line,
+                    column: span.column,
+                });
+            }
             Segment::Expr(Expr::Variable(var)) => {
                 let kind = if var.formatter.is_some() {
                     WebJsonUnsupportedKind::Formatter

@@ -407,4 +407,33 @@ mod tests {
             HybridMessageDelivery::Runtime
         );
     }
+
+    #[test]
+    fn constant_number_expression_requires_runtime_without_caller_arguments() {
+        let mut catalog = ProjectCatalog::new();
+        catalog.insert(
+            "demo.constant".into(),
+            ProjectCatalogMessage {
+                namespace: "demo".into(),
+                message_path: "constant".into(),
+                qualified_key: "demo.constant".into(),
+                value: "{ 1 :number }".into(),
+                source_path: PathBuf::from("demo.json"),
+                line: None,
+            },
+        );
+        let plan = classify_hybrid_messages("en", &catalog, None).expect("plan");
+        assert!(plan.static_messages.is_empty());
+        assert_eq!(plan.runtime_messages[0].id, "demo.constant");
+        let metadata = collect_web_message_metadata("en", &catalog, None).expect("metadata");
+        assert!(metadata[0].args.is_empty());
+        let program = crate::compiler::compile_message(&parse_message("{ 1 :number }").unwrap())
+            .unwrap()
+            .program;
+        assert_eq!(program.number_pool, [1.0]);
+        assert!(matches!(
+            program.opcodes[1],
+            mf2_i18n_core::Opcode::CallFmt { .. }
+        ));
+    }
 }

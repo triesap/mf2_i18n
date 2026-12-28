@@ -106,7 +106,7 @@ fn metadata_for_message(
 fn infer_segments(segments: &[Segment], args: &mut BTreeMap<String, ArgType>) {
     for segment in segments {
         match segment {
-            Segment::Text { .. } => {}
+            Segment::Text { .. } | Segment::Expr(Expr::FormattedNumber { .. }) => {}
             Segment::Expr(Expr::Variable(var)) => infer_variable(var, args),
             Segment::Expr(Expr::Select(select)) => infer_select(select, args),
         }
@@ -137,7 +137,7 @@ fn infer_select(select: &SelectExpr, args: &mut BTreeMap<String, ArgType>) {
 fn infer_segments_rich_slots(segments: &[Segment], slots: &mut Vec<String>) {
     for segment in segments {
         match segment {
-            Segment::Text { .. } => {}
+            Segment::Text { .. } | Segment::Expr(Expr::FormattedNumber { .. }) => {}
             Segment::Expr(Expr::Variable(var)) => infer_variable_rich_slot(var, slots),
             Segment::Expr(Expr::Select(select)) => infer_select_rich_slots(select, slots),
         }

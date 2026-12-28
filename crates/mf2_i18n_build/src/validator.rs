@@ -15,6 +15,24 @@ fn validate_segments(segments: &[Segment], spec: &MessageSpec, diagnostics: &mut
             Segment::Expr(expr) => match expr {
                 Expr::Variable(var) => validate_var(var, spec, diagnostics),
                 Expr::Select(select) => validate_select(select, spec, diagnostics),
+                Expr::FormattedNumber {
+                    formatter, span, ..
+                } => {
+                    let diagnostic = if !is_known_formatter(&formatter.name) {
+                        Some(Diagnostic::new("MF2E030", "unknown formatter"))
+                    } else if !formatter_accepts_arg(&formatter.name, &ArgType::Number) {
+                        Some(Diagnostic::new("MF2E021", "numeric operand type mismatch"))
+                    } else {
+                        None
+                    };
+                    if let Some(diagnostic) = diagnostic {
+                        diagnostics.push(diagnostic.with_span(
+                            spec.key.clone(),
+                            span.line,
+                            span.column,
+                        ));
+                    }
+                }
             },
         }
     }

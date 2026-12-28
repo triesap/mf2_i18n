@@ -62,11 +62,12 @@ test("exact routes isolate mixed-namespace literals and reject inherited data", 
 test("preparation retries and isolates requests and providers", async () => {
   const messages = createMessages(["en", "fr"], ["demo", "demo.nested"], routes, {});
   const calls = [];
+  const metadata = [{ id: "demo.constant", args: [] }];
   const prepare = createPreparation(messages, async (locale) => {
     calls.push(locale);
     if (calls.length === 1) throw new Error("transient");
     return { format: (selected) => selected };
-  });
+  }, metadata);
   await prepare("en", ["demo.nested"]);
   await assert.rejects(prepare("en", ["demo"]), /transient/);
   const [en, fr, repeated] = await Promise.all([
@@ -77,7 +78,7 @@ test("preparation retries and isolates requests and providers", async () => {
   assert.equal(repeated.t("demo.constant"), "en");
   assert.deepEqual(calls, ["en", "en", "fr"]);
   assert.throws(() => en.t("demo.nested.own"), /was not prepared/);
-  const second = createPreparation(messages, async () => ({ format: () => "second" }));
+  const second = createPreparation(messages, async () => ({ format: () => "second" }), metadata);
   assert.equal((await second("en", ["demo"])).t("demo.constant"), "second");
 });
 

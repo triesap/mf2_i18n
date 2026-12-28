@@ -15,6 +15,11 @@ pub enum Segment {
 pub enum Expr {
     Variable(VarExpr),
     Select(SelectExpr),
+    FormattedNumber {
+        value: f64,
+        formatter: FormatterExpr,
+        span: Span,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -139,6 +144,26 @@ impl Parser {
             line: 1,
             column: 1,
         });
+        if let Some(Token {
+            kind: TokenKind::Number(value),
+            ..
+        }) = self.peek().cloned()
+        {
+            self.next();
+            let value = value
+                .parse::<f64>()
+                .ok()
+                .filter(|value| value.is_finite())
+                .ok_or_else(|| self.error("invalid numeric operand", start.clone()))?;
+            self.expect(TokenKind::Colon)?;
+            let formatter = self.parse_formatter_expr()?;
+            let end = self.expect(TokenKind::RBrace)?;
+            return Ok(Expr::FormattedNumber {
+                value,
+                formatter,
+                span: span_merge(start, end.span),
+            });
+        }
         self.expect(TokenKind::Dollar)?;
         let name = self.expect_ident()?;
         let formatter = if self.peek_is(&TokenKind::Colon) {

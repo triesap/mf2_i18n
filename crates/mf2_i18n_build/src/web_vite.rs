@@ -322,6 +322,7 @@ pub(crate) fn append_bindings(
                 "import {{ createRuntimeLoader, {reader} }} from './runtime/assets.js';\n\
              import {{ createPreparation }} from './runtime/prepare.js';\n\
              import {{ messages }} from './literals';\n\
+             import metadata from './metadata.json';\n\
              import type {{ Locale, Namespace, MessageArgsById }} from './types';\n\
              import type {{ routes }} from './routes';\n\
              const load = createRuntimeLoader<Locale>({} as const, {{\n{imports}}}, {reader}, async () => {{\n\
@@ -333,7 +334,7 @@ pub(crate) fn append_bindings(
              \x20 return wasm.Mf2Runtime;\n\
              }}, () => import('./manifest.json?raw').then(m => m.default),\n\
              () => import('./id-map.json?raw').then(m => m.default));\n\
-             export const prepare = createPreparation<Locale, Namespace, typeof routes, MessageArgsById>(messages, load);\n",
+             export const prepare = createPreparation<Locale, Namespace, typeof routes, MessageArgsById>(messages, load, metadata);\n",
                 json!(packs)
             ),
         )?;

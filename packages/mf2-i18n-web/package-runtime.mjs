@@ -6,7 +6,9 @@ import { fileURLToPath } from "node:url";
 
 const packageDir = dirname(fileURLToPath(import.meta.url));
 const root = resolve(packageDir, "../..");
-const outputArg = process.argv[2];
+const outputArg = process.argv[2] ?? (process.env.EXTBUILD_OUTPUT_DIR
+  ? join(process.env.EXTBUILD_OUTPUT_DIR, "bundle")
+  : undefined);
 if (!outputArg) throw new Error("Usage: node packages/mf2-i18n-web/package-runtime.mjs <new bundle directory>");
 const output = resolve(outputArg);
 
@@ -29,6 +31,10 @@ if (run("git", ["status", "--porcelain", "--", "Cargo.toml", "Cargo.lock", "crat
 const { version } = JSON.parse(await readFile(join(packageDir, "package.json"), "utf8"));
 const stage = await mkdtemp(join(dirname(output), ".mf2-bundle-"));
 const env = { ...process.env, MF2_I18N_WEB_REVISION: revision };
+if (env.EXTBUILD_PROJECT_DIR && !env.WASM_PACK_CACHE) {
+  env.WASM_PACK_CACHE = join(env.EXTBUILD_PROJECT_DIR, "caches", "wasm-pack");
+  await mkdir(env.WASM_PACK_CACHE, { recursive: true });
+}
 const artifact = join(stage, "runtime-artifact");
 const runtimeDir = join(artifact, "runtime");
 const wasmDir = join(artifact, "wasm");
@@ -67,6 +73,7 @@ try {
     `${JSON.stringify({ abi: 1, version, revision, files }, null, 2)}\n`, { flag: "wx" });
   run("pnpm", ["--dir", join(root, "packages/mf2-i18n-cli"), "pack", "--pack-destination", stage]);
   await rename(stage, output);
+  console.log(`MF2 web bundle ${revision}: ${output}`);
 } finally {
   await rm(stage, { recursive: true, force: true });
 }
