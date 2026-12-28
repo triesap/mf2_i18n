@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use serde::Serialize;
 use serde_json::Value;
 
 #[derive(Debug, Clone)]
@@ -7,7 +8,8 @@ pub struct DetectOptions {
     pub cwd: PathBuf,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DetectReport {
     pub config_exists: bool,
     pub detected_presets: Vec<String>,
@@ -55,6 +57,12 @@ fn detect_package_presets(cwd: &Path, detected_presets: &mut Vec<String>) {
     }
     if dependencies.contains(&"vite") {
         detected_presets.push("vite".to_string());
+    }
+    if dependencies.contains(&"astro") {
+        detected_presets.push("astro".to_string());
+    }
+    if dependencies.contains(&"@sveltejs/kit") {
+        detected_presets.push("sveltekit".to_string());
     }
     if dependencies.contains(&"react") {
         detected_presets.push("react".to_string());

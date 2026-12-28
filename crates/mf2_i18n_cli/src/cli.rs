@@ -50,7 +50,7 @@ pub enum CliAppError {
 }
 
 pub fn run_args(raw_args: Vec<String>) -> Result<(), CliAppError> {
-    let (args, _) = strip_json_flag(raw_args);
+    let (args, json) = strip_json_flag(raw_args);
     let mut args = args.into_iter();
     let command = args.next().ok_or_else(|| CliAppError::Usage(usage()))?;
     match command.as_str() {
@@ -94,12 +94,31 @@ pub fn run_args(raw_args: Vec<String>) -> Result<(), CliAppError> {
         }
         "doctor" => {
             let options = parse_doctor_options(args.collect())?;
-            run_doctor(&options)?;
+            let report = run_doctor(&options)?;
+            if json {
+                println!("{}", serde_json::json!(report));
+            } else {
+                println!(
+                    "Default locale: {}, sources: {}, web targets: {}",
+                    report.default_locale, report.source_count, report.web_target_count
+                );
+                if !report.vite_targets.is_empty() {
+                    println!(
+                        "Verified Vite runtime for: {}",
+                        report.vite_targets.join(", ")
+                    );
+                }
+            }
             Ok(())
         }
         "detect" => {
             let options = parse_detect_options(args.collect())?;
-            let _ = run_detect(&options);
+            let report = run_detect(&options);
+            if json {
+                println!("{}", serde_json::json!(report));
+            } else {
+                println!("Detected presets: {}", report.detected_presets.join(", "));
+            }
             Ok(())
         }
         "init" => {

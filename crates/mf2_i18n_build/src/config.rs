@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -119,6 +120,32 @@ pub enum WebPreset {
 pub struct WebConfig {
     #[serde(default)]
     pub targets: Vec<WebTargetConfig>,
+    #[serde(default)]
+    pub vite: BTreeMap<String, ViteProfile>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ViteProfile {
+    pub runtime_artifact: String,
+    #[serde(default)]
+    pub locale_order: Vec<String>,
+    #[serde(default)]
+    pub locale: BTreeMap<String, ViteLocale>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ViteLocale {
+    pub name: String,
+    pub direction: WritingDirection,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WritingDirection {
+    Ltr,
+    Rtl,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -182,6 +209,8 @@ pub enum WebStalePolicy {
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum WebTargetConfigError {
+    #[error("web.vite.{0} requires a named hybrid target for Vite, Astro or SvelteKit")]
+    InvalidViteTarget(String),
     #[error("web target name must not be empty")]
     EmptyTargetName,
     #[error("duplicate web target name {0}")]
@@ -375,6 +404,17 @@ impl WebConfig {
                 return Err(WebTargetConfigError::DuplicateTargetName(
                     target.name.clone(),
                 ));
+            }
+        }
+        for name in self.vite.keys() {
+            if !self.target(name).is_some_and(|target| {
+                target.mode == WebTargetMode::Hybrid
+                    && matches!(
+                        target.framework,
+                        Some(WebFramework::Vite | WebFramework::Astro | WebFramework::Sveltekit)
+                    )
+            }) {
+                return Err(WebTargetConfigError::InvalidViteTarget(name.clone()));
             }
         }
         Ok(())

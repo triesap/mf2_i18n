@@ -34,6 +34,7 @@ pub mod web_hybrid;
 pub mod web_json;
 pub mod web_metadata;
 pub mod web_runtime;
+pub mod web_vite;
 
 pub use crate::compiler::CompileError;
 pub use crate::config::{

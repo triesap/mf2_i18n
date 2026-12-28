@@ -1,12 +1,18 @@
 use std::path::PathBuf;
 
 use mf2_i18n_build::ProjectLayout;
+use mf2_i18n_build::web_vite::{ViteProfileError, check_vite_runtime};
+use serde::Serialize;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum DoctorCommandError {
     #[error(transparent)]
     Project(#[from] mf2_i18n_build::ProjectError),
+    #[error(transparent)]
+    Vite(#[from] ViteProfileError),
+    #[error("MF2 Vite source directory is missing: {0}")]
+    MissingSource(PathBuf),
 }
 
 #[derive(Debug, Clone)]
@@ -14,21 +20,40 @@ pub struct DoctorOptions {
     pub config_path: PathBuf,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DoctorReport {
     pub default_locale: String,
     pub source_count: usize,
     pub target_count: usize,
     pub web_target_count: usize,
+    pub vite_targets: Vec<String>,
 }
 
 pub fn run_doctor(options: &DoctorOptions) -> Result<DoctorReport, DoctorCommandError> {
     let project = ProjectLayout::load(&options.config_path)?;
+    let vite = &project.config().web.vite;
+    if !vite.is_empty() {
+        project.load_project_salt()?;
+        for source in &project.config().sources {
+            let path = mf2_i18n_build::project::resolve_config_relative_path(
+                &options.config_path,
+                &source.root,
+            );
+            if !path.is_dir() {
+                return Err(DoctorCommandError::MissingSource(path));
+            }
+        }
+        for profile in vite.values() {
+            check_vite_runtime(&options.config_path, profile)?;
+        }
+    }
     Ok(DoctorReport {
         default_locale: project.config().default_locale.clone(),
         source_count: project.config().sources.len(),
         target_count: project.config().targets.len(),
         web_target_count: project.config().web.targets.len(),
+        vite_targets: vite.keys().cloned().collect(),
     })
 }
 

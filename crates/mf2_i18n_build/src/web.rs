@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -135,6 +137,15 @@ pub struct WebArtifactCheckFailure {
 
 #[derive(Debug, Error)]
 pub enum WebArtifactError {
+    #[error("expected a real directory or regular file in owned MF2 path: {0}")]
+    UnexpectedFileType(PathBuf),
+    #[error(
+        "MF2 cohort {path} differs from the requested generation; use a new --out directory: {source}"
+    )]
+    CohortExists {
+        path: PathBuf,
+        source: Box<WebArtifactError>,
+    },
     #[error("web artifact path must be relative: {0}")]
     AbsolutePath(String),
     #[error("web artifact path must not contain parent traversal: {0}")]
@@ -222,6 +233,147 @@ pub fn write_web_artifacts(
     }
     fs::rename(&stage_dir, options.out_dir())?;
     Ok(output_for(options.out_dir(), artifact_set))
+}
+
+/// Install a verified generation into a new directory. Its parent is prepared
+/// by the caller, which may activate this directory after the command succeeds.
+pub(crate) fn write_immutable_web_artifacts(
+    out_dir: &Path,
+    input: &WebArtifactManifestInput,
+    files: Vec<WebArtifactFile>,
+    check: bool,
+) -> Result<WebArtifactWriteOutput, WebArtifactError> {
+    let artifact_set = WebArtifactSet::new(input, files)?;
+    let absolute = std::path::absolute(out_dir)?;
+    let parent = absolute
+        .parent()
+        .ok_or_else(|| WebArtifactError::UnexpectedFileType(absolute.clone()))?;
+    for ancestor in parent.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        if !fs::symlink_metadata(ancestor)?.is_dir() {
+            return Err(WebArtifactError::UnexpectedFileType(ancestor.into()));
+        }
+    }
+    if absolute
+        .components()
+        .any(|component| component == Component::ParentDir)
+    {
+        return Err(WebArtifactError::UnexpectedFileType(absolute));
+    }
+    if check {
+        check_exact_artifacts(&absolute, &artifact_set)?;
+        return Ok(output_for(out_dir, artifact_set));
+    }
+    let verify_existing = || {
+        check_exact_artifacts(&absolute, &artifact_set).map_err(|source| {
+            WebArtifactError::CohortExists {
+                path: absolute.clone(),
+                source: Box::new(source),
+            }
+        })
+    };
+    match fs::symlink_metadata(&absolute) {
+        Ok(_) => verify_existing()?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let stage = WebStage::new(parent)?;
+            write_artifact_set(&stage.0, &artifact_set)?;
+            check_exact_artifacts(&stage.0, &artifact_set)?;
+            if let Err(error) = fs::rename(&stage.0, &absolute) {
+                if fs::symlink_metadata(&absolute).is_err() {
+                    return Err(error.into());
+                }
+                verify_existing()?;
+            }
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(output_for(out_dir, artifact_set))
+}
+
+struct WebStage(PathBuf);
+
+impl WebStage {
+    fn new(parent: &Path) -> Result<Self, std::io::Error> {
+        static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
+        let time = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(std::io::Error::other)?
+            .as_nanos();
+        let counter = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
+        let path = parent.join(format!(
+            ".mf2-stage-{}-{time}-{counter}",
+            std::process::id()
+        ));
+        fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for WebStage {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn check_exact_artifacts(root: &Path, set: &WebArtifactSet) -> Result<(), WebArtifactError> {
+    let paths = set.expected_paths();
+    let dirs = paths
+        .iter()
+        .flat_map(|path| Path::new(path).ancestors().skip(1).map(path_literal))
+        .collect::<BTreeSet<_>>();
+    let mut seen = BTreeSet::new();
+    let mut differences = Vec::new();
+    if root
+        .symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_dir())
+    {
+        scan_exact_artifacts(root, root, &paths, &dirs, &mut seen, &mut differences)?;
+    } else {
+        return Err(WebArtifactError::UnexpectedFileType(root.into()));
+    }
+    for missing in paths.difference(&seen) {
+        differences.push(format!("missing:{missing}"));
+    }
+    for file in &set.files {
+        let path = path_literal(file.relative_path());
+        if seen.contains(&path) && fs::read(root.join(file.relative_path()))? != file.bytes() {
+            differences.push(format!("changed:{path}"));
+        }
+    }
+    if seen.contains(WEB_ARTIFACT_MANIFEST_FILE)
+        && fs::read(root.join(WEB_ARTIFACT_MANIFEST_FILE))? != set.manifest_bytes
+    {
+        differences.push(format!("changed:{WEB_ARTIFACT_MANIFEST_FILE}"));
+    }
+    if differences.is_empty() {
+        Ok(())
+    } else {
+        differences.sort();
+        Err(WebArtifactError::CheckFailed(differences))
+    }
+}
+
+fn scan_exact_artifacts(
+    root: &Path,
+    directory: &Path,
+    paths: &BTreeSet<String>,
+    dirs: &BTreeSet<String>,
+    seen: &mut BTreeSet<String>,
+    differences: &mut Vec<String>,
+) -> Result<(), WebArtifactError> {
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let path = entry.path();
+        let relative = path_literal(path.strip_prefix(root).expect("descendant"));
+        let kind = entry.file_type()?;
+        if kind.is_dir() && dirs.contains(&relative) {
+            scan_exact_artifacts(root, &path, paths, dirs, seen, differences)?;
+        } else if kind.is_file() && paths.contains(&relative) {
+            seen.insert(relative);
+        } else {
+            differences.push(format!("unexpected:{relative}"));
+        }
+    }
+    Ok(())
 }
 
 struct WebArtifactSet {
@@ -417,6 +569,46 @@ fn path_literal(path: &Path) -> String {
 fn sorted(mut values: Vec<String>) -> Vec<String> {
     values.sort();
     values
+}
+
+#[cfg(test)]
+mod immutable_tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_writers_converge_and_checks_refuse_foreign_members() {
+        let scratch = WebStage::new(&std::env::temp_dir()).unwrap();
+        let output = scratch.0.join("cohort");
+        let input = WebArtifactManifestInput {
+            target: "site".into(),
+            mode: WebTargetMode::Hybrid,
+            framework: Some(WebFramework::Vite),
+            default_locale: "en".into(),
+            supported_locales: vec!["en".into()],
+            namespaces: vec![],
+        };
+        let file = || WebArtifactFile::new("assets/pack", vec![1, 2, 3]).unwrap();
+        std::thread::scope(|scope| {
+            let first =
+                scope.spawn(|| write_immutable_web_artifacts(&output, &input, vec![file()], false));
+            write_immutable_web_artifacts(&output, &input, vec![file()], false).unwrap();
+            first.join().unwrap().unwrap();
+        });
+        let stage = WebStage::new(&scratch.0).unwrap();
+        fs::write(stage.0.join("incomplete"), "interrupted").unwrap();
+        write_immutable_web_artifacts(&output, &input, vec![file()], true).unwrap();
+        let changed = WebArtifactFile::new("assets/pack", vec![0]).unwrap();
+        assert!(matches!(
+            write_immutable_web_artifacts(&output, &input, vec![changed], false),
+            Err(WebArtifactError::CohortExists { .. })
+        ));
+        assert_eq!(fs::read(output.join("assets/pack")).unwrap(), [1, 2, 3]);
+        fs::create_dir(output.join("unexpected")).unwrap();
+        let result = write_immutable_web_artifacts(&output, &input, vec![file()], true);
+        assert!(matches!(result, Err(WebArtifactError::CheckFailed(diffs))
+            if diffs == ["unexpected:unexpected"]));
+        assert!(output.join("unexpected").is_dir());
+    }
 }
 
 #[cfg(test)]

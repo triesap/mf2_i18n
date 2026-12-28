@@ -16,7 +16,7 @@ use crate::project_pipeline::{
 use crate::web::{
     WebArtifactError, WebArtifactFile, WebArtifactManifestInput, WebArtifactWriteOptions,
     WebArtifactWriteOutput, WebDtoTypeArtifactError, append_web_dto_artifacts,
-    render_web_typescript_index, write_web_artifacts,
+    render_web_typescript_index, write_immutable_web_artifacts, write_web_artifacts,
 };
 use crate::web_json::{WebJsonExportError, insert_nested_message, plain_text_message};
 use crate::web_metadata::{
@@ -24,6 +24,7 @@ use crate::web_metadata::{
     collect_web_message_metadata, render_web_typescript_metadata_types,
 };
 use crate::web_runtime::{RuntimeWebAssets, RuntimeWebPackAsset};
+use crate::web_vite::{ViteProfileError, append_bindings, load_vite_artifact, locale_order};
 use crate::{WebStalePolicy, WebTargetConfigError, WebTargetMode};
 
 const DEFAULT_HYBRID_GENERATED_AT: &str = "1970-01-01T00:00:00Z";
@@ -156,6 +157,8 @@ pub struct HybridWebAssets {
 #[derive(Debug, Error)]
 pub enum HybridWebBuildError {
     #[error(transparent)]
+    Vite(#[from] ViteProfileError),
+    #[error(transparent)]
     Project(#[from] ProjectError),
     #[error(transparent)]
     Config(#[from] WebTargetConfigError),
@@ -203,6 +206,7 @@ pub fn build_hybrid_web_target(
     }
 
     let loaded_catalogs = crate::project_catalogs::load_project_catalogs(&project)?;
+    let vite = project.config().web.vite.get(&target.name);
     let default_locale = project.config().default_locale.clone();
     let default_catalog = loaded_catalogs
         .catalog(&default_locale)
@@ -212,11 +216,44 @@ pub fn build_hybrid_web_target(
         collect_web_message_metadata(&default_locale, default_catalog, namespace_filter)?;
     let message_plan =
         classify_hybrid_messages(&default_locale, default_catalog, namespace_filter)?;
-    let namespaces = namespaces_from_metadata(&message_metadata);
+    let mut namespaces = namespaces_from_metadata(&message_metadata);
     let supported_locales = filtered_supported_locales(
         loaded_catalogs.catalogs().keys().cloned().collect(),
         &target.locales,
     );
+    let mut vite_files = Vec::new();
+    let vite_registry = if let Some(profile) = vite {
+        let selected = if target.locales.is_empty() {
+            &supported_locales
+        } else {
+            &target.locales
+        };
+        let registry = locale_order(profile, selected, &default_locale)?;
+        for locale in selected {
+            if loaded_catalogs.catalog(locale).is_none() {
+                return Err(ViteProfileError::Config(format!(
+                    "selected catalog locale {locale} is missing"
+                ))
+                .into());
+            }
+        }
+        namespaces.extend(target.namespaces.iter().cloned());
+        namespaces.sort();
+        namespaces.dedup();
+        if namespaces
+            .iter()
+            .any(|ns| ns.contains(['/', '\\', '?', '#']) || ns == "." || ns == "..")
+        {
+            return Err(ViteProfileError::Config(
+                "namespace cannot be used as a Vite asset filename".into(),
+            )
+            .into());
+        }
+        vite_files = load_vite_artifact(options.config_path(), profile)?;
+        Some(registry)
+    } else {
+        None
+    };
     if target.require_complete_catalogs {
         let locales = if target.locales.is_empty() {
             &supported_locales
@@ -307,32 +344,71 @@ pub fn build_hybrid_web_target(
         "metadata.json",
         json_bytes(&message_metadata)?,
     )?);
+    let exposed_locales = vite_registry.as_ref().map_or_else(
+        || runtime_output.supported_locales(),
+        |(order, _)| order.as_slice(),
+    );
     artifact_files.push(WebArtifactFile::new(
         "types.ts",
         render_hybrid_types(
             runtime_output.default_locale(),
-            runtime_output.supported_locales(),
+            exposed_locales,
             &namespaces,
             &message_metadata,
             options.dto_types(),
         )
         .into_bytes(),
     )?);
-    artifact_files.push(WebArtifactFile::new(
-        "loaders.ts",
-        render_hybrid_loaders(
-            &hybrid_assets,
+    if let Some((order, definitions)) = &vite_registry {
+        let catalog_inputs = order
+            .iter()
+            .map(|locale| {
+                let values = loaded_catalogs
+                    .catalog(locale)
+                    .expect("selected catalog")
+                    .iter()
+                    .filter(|(_, message)| {
+                        target.namespaces.is_empty()
+                            || target.namespaces.contains(&message.namespace)
+                    })
+                    .map(|(id, message)| (id, &message.value))
+                    .collect::<BTreeMap<_, _>>();
+                Ok((locale, crate::manifest::sha256_hex(&json_bytes(&values)?)))
+            })
+            .collect::<Result<BTreeMap<_, _>, serde_json::Error>>()?;
+        artifact_files.push(WebArtifactFile::new(
+            "catalog-inputs.json",
+            json_bytes(&serde_json::json!({
+                "schema": 1,
+                "catalogs": catalog_inputs,
+                "requireCompleteCatalogs": target.require_complete_catalogs,
+            }))?,
+        )?);
+        artifact_files.append(&mut vite_files);
+        append_bindings(
+            &mut artifact_files,
+            &message_plan,
             &runtime_assets,
-            runtime_output.supported_locales(),
-            &static_namespaces,
-            options.dto_types(),
-        )?
-        .into_bytes(),
-    )?);
-    artifact_files.push(WebArtifactFile::new(
-        "index.ts",
-        render_web_typescript_index(&["types", "loaders"], options.dto_types()).into_bytes(),
-    )?);
+            order,
+            definitions,
+        )?;
+    } else {
+        artifact_files.push(WebArtifactFile::new(
+            "loaders.ts",
+            render_hybrid_loaders(
+                &hybrid_assets,
+                &runtime_assets,
+                runtime_output.supported_locales(),
+                &static_namespaces,
+                options.dto_types(),
+            )?
+            .into_bytes(),
+        )?);
+        artifact_files.push(WebArtifactFile::new(
+            "index.ts",
+            render_web_typescript_index(&["types", "loaders"], options.dto_types()).into_bytes(),
+        )?);
+    }
     if options.dto_types() {
         append_web_dto_artifacts(&mut artifact_files)?;
     }
@@ -341,20 +417,25 @@ pub fn build_hybrid_web_target(
         .out_dir_override()
         .map(PathBuf::from)
         .unwrap_or_else(|| resolve_config_relative_path(options.config_path(), &target.out_dir));
-    let artifact_output = write_web_artifacts(
-        &WebArtifactWriteOptions::new(out_dir)
-            .with_stale_policy(target.stale_policy.unwrap_or(WebStalePolicy::Fail))
-            .with_check(options.check()),
-        &WebArtifactManifestInput {
-            target: target.name.clone(),
-            mode: target.mode,
-            framework: target.framework,
-            default_locale: runtime_output.default_locale().to_owned(),
-            supported_locales: runtime_output.supported_locales().to_vec(),
-            namespaces: namespaces.clone(),
-        },
-        artifact_files,
-    )?;
+    let manifest_input = WebArtifactManifestInput {
+        target: target.name.clone(),
+        mode: target.mode,
+        framework: target.framework,
+        default_locale: runtime_output.default_locale().to_owned(),
+        supported_locales: runtime_output.supported_locales().to_vec(),
+        namespaces: namespaces.clone(),
+    };
+    let artifact_output = if vite.is_some() {
+        write_immutable_web_artifacts(&out_dir, &manifest_input, artifact_files, options.check())?
+    } else {
+        write_web_artifacts(
+            &WebArtifactWriteOptions::new(out_dir)
+                .with_stale_policy(target.stale_policy.unwrap_or(WebStalePolicy::Fail))
+                .with_check(options.check()),
+            &manifest_input,
+            artifact_files,
+        )?
+    };
 
     Ok(HybridWebBuildOutput {
         artifact_output,
