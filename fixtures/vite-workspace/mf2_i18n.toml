@@ -1,0 +1,34 @@
+version = 1
+default_locale = "en"
+source_dirs = ["locales"]
+project_salt_path = "id_salt.txt"
+micro_locales_registry = "micro-locales.toml"
+
+[[web.targets]]
+name = "site"
+mode = "hybrid"
+framework = "vite"
+out_dir = "generated"
+locales = ["en", "fr", "fr-CA", "ar"]
+namespaces = ["demo", "demo.extra", "format", "empty"]
+require_complete_catalogs = true
+
+[web.vite.site]
+runtime_artifact = "runtime-artifact"
+locale_order = ["en", "fr-CA", "fr", "ar"]
+
+[web.vite.site.locale.en]
+name = "English"
+direction = "ltr"
+
+[web.vite.site.locale.fr-CA]
+name = "Français canadien"
+direction = "ltr"
+
+[web.vite.site.locale.fr]
+name = "Français"
+direction = "ltr"
+
+[web.vite.site.locale.ar]
+name = "العربية"
+direction = "rtl"

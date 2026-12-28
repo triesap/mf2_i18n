@@ -28,6 +28,9 @@ This repository contains Rust and pnpm workspaces. Typical tasks:
 
 ## Hybrid web targets
 
+For the explicit Vite profile and offline bundle workflow, see
+[Hybrid Vite catalog](docs/vite-hybrid.md).
+
 Astro and SvelteKit can consume the same generated hybrid module. Use
 `prepareTranslator(locale, namespaces, loadRuntime)` to preload messages and
 receive a synchronous, typed `t`. The runtime loader is called only for

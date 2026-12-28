@@ -1,0 +1,6 @@
+{
+  "plural": "{ $count :plural -> [one] {One} *[other] {{ $count :number } articles} }",
+  "number": "{ $value :number }",
+  "date": "{ $value :datetime time-zone=UTC year=numeric }",
+  "money": "{ $value :currency }"
+}

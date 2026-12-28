@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "kind": "playwright",
+  "host": "macos-26-aarch64",
+  "archives": [
+    {
+      "revision": "1248",
+      "url": "https://cdn.playwright.dev/builds/cft/156.0.8078.4/mac-arm64/chrome-mac-arm64.zip",
+      "sha256": "987d2f8499c87d21676f78178550cfcbfb1bb53786821e2cff46c5a7e99b58be",
+      "download_bytes": 194831853,
+      "unpacked_bytes": 382785215,
+      "install_path": "chromium-1248",
+      "probe": "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+      "strip_components": 0
+    },
+    {
+      "revision": "1248",
+      "url": "https://cdn.playwright.dev/builds/cft/156.0.8078.4/mac-arm64/chrome-headless-shell-mac-arm64.zip",
+      "sha256": "94e4337b70cbc5638f0935fbc46b9f242bc7416f657e3fbe924baf348404b53d",
+      "download_bytes": 103778487,
+      "unpacked_bytes": 213060105,
+      "install_path": "chromium_headless_shell-1248",
+      "probe": "chrome-headless-shell-mac-arm64/chrome-headless-shell",
+      "strip_components": 0
+    },
+    {
+      "revision": "2370",
+      "url": "https://cdn.playwright.dev/dbazure/download/playwright/builds/webkit/2370/webkit-mac-26-arm64.zip",
+      "sha256": "65338b782351f7e2aff522bdcabe8135a600418386232bcc8081d123a7f9a193",
+      "download_bytes": 82730074,
+      "unpacked_bytes": 299532391,
+      "install_path": "webkit-2370",
+      "probe": "pw_run.sh",
+      "strip_components": 0
+    },
+    {
+      "revision": "1013",
+      "url": "https://cdn.playwright.dev/dbazure/download/playwright/builds/ffmpeg/1013/ffmpeg-mac-arm64.zip",
+      "sha256": "63e48ce8d4a6d9d496383e5ac557b26466e719fa29126bbbd5f5f7016ac9229c",
+      "download_bytes": 1430308,
+      "unpacked_bytes": 3039142,
+      "install_path": "ffmpeg-1013",
+      "probe": "ffmpeg-mac",
+      "strip_components": 0
+    }
+  ]
+}

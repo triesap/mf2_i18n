@@ -1,0 +1,11 @@
+{
+  "name": "fixture-browser",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@fixture/catalog": "workspace:*"
+  },
+  "devDependencies": {
+    "vite": "7.3.8"
+  }
+}

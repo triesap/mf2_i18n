@@ -1,0 +1,7 @@
+{
+  "nested": {
+    "label": "الرئيسية"
+  },
+  "greeting": "مرحبًا { $name }",
+  "constant": "{ 1 :number }"
+}

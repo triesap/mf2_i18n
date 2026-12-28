@@ -1,0 +1,13 @@
+{
+  "name": "@fixture/catalog",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./locales": "./cohort/locales.ts",
+    "./literals": "./cohort/literals.ts",
+    "./server": "./cohort/server.ts",
+    "./browser": "./cohort/browser.ts",
+    "./types": "./cohort/types.ts",
+    "./conformance": "./cohort/conformance.ts"
+  }
+}

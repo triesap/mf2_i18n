@@ -1,0 +1,7 @@
+{
+  "nested": {
+    "label": "Accueil canadien"
+  },
+  "greeting": "Salut { $name }",
+  "constant": "{ 1 :number }"
+}

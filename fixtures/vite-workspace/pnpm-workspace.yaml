@@ -1,0 +1,6 @@
+packages:
+  - "apps/*"
+  - "catalog-link"
+allowBuilds:
+  esbuild: true
+  sharp: false

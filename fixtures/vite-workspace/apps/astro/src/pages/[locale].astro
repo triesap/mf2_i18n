@@ -1,0 +1,20 @@
+---
+import { locales, localeRegistry, documentAttributes } from "@fixture/catalog/locales";
+import { loadLiterals } from "@fixture/catalog/literals";
+import { prepare } from "@fixture/catalog/server";
+import type { Locale } from "@fixture/catalog/locales";
+
+export const getStaticPaths = () => locales.map(locale => ({ params: { locale }, props: { locale } }));
+const { locale } = Astro.props as { locale: Locale };
+const label = await loadLiterals(locale, "demo");
+const { t } = await prepare(locale, ["demo"]);
+---
+<!doctype html>
+<html {...documentAttributes(locale)}>
+  <head><meta charset="utf-8"><title>{label("demo.nested.label")}</title></head>
+  <body>
+    <h1>{label("demo.nested.label")}</h1>
+    <p>{t("demo.greeting", { name: "Ada" })}</p>
+    <nav>{locales.map(tag => <a href={`/${tag}/`} hreflang={tag}>{localeRegistry[tag].name}</a>)}</nav>
+  </body>
+</html>

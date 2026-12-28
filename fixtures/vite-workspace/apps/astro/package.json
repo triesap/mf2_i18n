@@ -1,0 +1,9 @@
+{
+  "name": "fixture-astro",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@fixture/catalog": "workspace:*",
+    "astro": "6.4.8"
+  }
+}
