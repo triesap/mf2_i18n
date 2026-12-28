@@ -350,7 +350,7 @@ pub(crate) fn append_bindings(
     push(
         files,
         "conformance.ts",
-        "+        import { checkCatalog } from './runtime/conformance.js';\n\
+        "import { checkCatalog } from './runtime/conformance.js';\n\
         import { SUPPORTED_LOCALES } from './types';\n\
         import { loadLiterals } from './literals';\n\
         import { routes } from './routes';\n\
