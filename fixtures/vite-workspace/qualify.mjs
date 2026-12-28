@@ -78,7 +78,8 @@ await writeFile(join(probe, "package.json"), JSON.stringify({
   name: "mf2-offline-probe", private: true, packageManager,
   devDependencies: { "@mf2-i18n/cli": `file:${archive}` },
 }));
-command("pnpm", ["install", "--offline", "--ignore-scripts"], probe);
+command("pnpm", ["install", "--offline", "--ignore-scripts",
+  "--virtual-store-dir", join(probe, "node_modules/.pnpm")], probe);
 const launcher = ["exec", "mf2-i18n", "build", "--target", "site", "--cwd", workspace,
   "--out", cohort, "--cli-bin", compiler];
 command("pnpm", launcher, probe);
@@ -157,7 +158,8 @@ if (process.argv.includes("--compiler-only")) process.exit(0);
 const dependencyEnv = process.argv.includes("--fetch-dependencies")
   ? { ...env, npm_config_offline: "false" }
   : env;
-command("pnpm", ["install", "--frozen-lockfile"], workspace, undefined, dependencyEnv);
+command("pnpm", ["install", "--frozen-lockfile",
+  "--virtual-store-dir", join(workspace, "node_modules/.pnpm")], workspace, undefined, dependencyEnv);
 command("pnpm", ["exec", "tsc", "-p", "apps/browser/tsconfig.json"], workspace);
 const literalOnly = join(runRoot, "literal-only-cohort");
 await cp(cohort, literalOnly, {
@@ -181,10 +183,17 @@ command("node", ["framework-check.mjs", ...process.argv.filter(arg => arg === "-
 const sparse = join(runRoot, "cohort-sparse");
 const sparseConfig = join(workspace, config);
 const sparseSource = join(workspace, "locales/fr-CA/demo.json");
-await writeFile(sparseConfig, (await readFile(sparseConfig, "utf8"))
-  .replace("require_complete_catalogs = true", "require_complete_catalogs = false"));
-await writeFile(sparseSource, JSON.stringify({ constant: "{ 1 :number }" }));
-command(compiler, args("build", sparse), workspace);
+const configBeforeSparse = await readFile(sparseConfig, "utf8");
+const sourceBeforeSparse = await readFile(sparseSource);
+try {
+  await writeFile(sparseConfig, configBeforeSparse
+    .replace("require_complete_catalogs = true", "require_complete_catalogs = false"));
+  await writeFile(sparseSource, JSON.stringify({ constant: "{ 1 :number }" }));
+  command(compiler, args("build", sparse), workspace);
+} finally {
+  await writeFile(sparseConfig, configBeforeSparse);
+  await writeFile(sparseSource, sourceBeforeSparse);
+}
 await symlink(sparse, link, "dir");
 command("node", ["ssr-check.mjs", "--sparse"], workspace);
 await rm(link);
