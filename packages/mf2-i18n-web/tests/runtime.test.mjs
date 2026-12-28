@@ -6,29 +6,33 @@ import { createPreparation } from "../src/prepare.ts";
 import { createRuntimeLoader, inlineBytes, requiredPacks } from "../src/assets.ts";
 
 test("exact locale selection, ordered lookup and HTTP preference are independent", () => {
-  const registry = createLocales(["en", "fr", "zh-Hant", "ar"], "en", {
+  const registry = createLocales(["en", "fr", "zh-Hant", "ar", "fr-x-local"], "en", {
     en: { name: "English", direction: "ltr" },
     fr: { name: "Français", direction: "ltr" },
     "zh-Hant": { name: "繁體中文", direction: "ltr" },
     ar: { name: "العربية", direction: "rtl" },
+    "fr-x-local": { name: "Local", direction: "ltr" },
   });
   assert.equal(registry.isLocale("ZH-hant"), false);
   assert.equal(registry.isLocale("constructor"), false);
   assert.deepEqual(registry.documentAttributes("ar"), { lang: "ar", dir: "rtl" });
   assert.equal(registry.negotiateLocale(["zh-Hant-TW-u-nu-hanidec", "fr"]), "zh-Hant");
   assert.equal(registry.negotiateLocale(["es", "fr-CA"]), "fr");
+  assert.equal(registry.negotiateLocale(["fr-X-LOCAL"]), "fr-x-local");
   for (const [header, locale] of [
     ["en;q=0.3, fr-CA;q=0.8", "fr"],
     ["fr;q=0.4,en;q=0.4", "fr"],
     ["fr;q=0,FR;q=1,ar;q=0.2", "ar"],
+    ["fr;q=0.2,en;q=0.8,fr;q=0.8", "en"],
     ["zh-Hant-TW-u-nu-hanidec, en", "zh-Hant"],
     ["en;q=0,*", "fr"],
     ["*;q=0, ar;q=1", "ar"],
   ]) assert.deepEqual(registry.acceptLanguage(header), { kind: "match", locale });
   assert.deepEqual(registry.acceptLanguage("*;q=0"), { kind: "not-acceptable" });
-  assert.deepEqual(registry.acceptLanguage("en;q=0,fr;q=0,zh-Hant;q=0,ar;q=0"), {
+  assert.deepEqual(registry.acceptLanguage("en;q=0,fr;q=0,zh-Hant;q=0,ar;q=0,fr-x-local;q=0"), {
     kind: "not-acceptable",
   });
+  assert.deepEqual(registry.acceptLanguage("*;q=0,*;q=1"), { kind: "not-acceptable" });
   assert.deepEqual(registry.acceptLanguage("fr_CA, fr;Q=1.1, ar;q=.5, en;q=1;x=y"), {
     kind: "no-preference",
   });

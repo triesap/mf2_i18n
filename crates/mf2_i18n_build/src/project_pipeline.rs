@@ -22,7 +22,9 @@ use crate::pack_encode::{PackBuildInput, encode_pack};
 use crate::parser::parse_message;
 use crate::platform::{PlatformBundleManifest, write_platform_bundle_manifest};
 use crate::project::{ProjectError, ProjectLayout};
-use crate::project_catalogs::{ProjectCatalog, ProjectCatalogError, load_project_catalogs};
+use crate::project_catalogs::{
+    ProjectCatalog, ProjectCatalogError, ProjectCatalogLoad, load_project_catalogs,
+};
 
 const DEFAULT_MODULE_MACRO_PATH: &str = "mf2_i18n::define_i18n_module!";
 const DEFAULT_GENERATED_AT: &str = "1970-01-01T00:00:00Z";
@@ -532,13 +534,20 @@ pub enum LeptosTargetBuildError {
 pub fn build_project_runtime_artifacts(
     options: &ProjectRuntimeBuildOptions,
 ) -> Result<ProjectRuntimeBuildOutput, NativeModuleBuildError> {
-    validate_runtime_options(options.release_id(), options.generated_at())?;
-
     let project = ProjectLayout::load_or_default(options.config_path())?;
+    let catalogs = load_project_catalogs(&project)?;
+    build_project_runtime_from_catalogs(options, &project, &catalogs)
+}
+
+pub(crate) fn build_project_runtime_from_catalogs(
+    options: &ProjectRuntimeBuildOptions,
+    project: &ProjectLayout,
+    loaded_catalogs: &ProjectCatalogLoad,
+) -> Result<ProjectRuntimeBuildOutput, NativeModuleBuildError> {
+    validate_runtime_options(options.release_id(), options.generated_at())?;
     let mut rerun_paths = BTreeSet::from([options.config_path().to_path_buf()]);
     rerun_paths.insert(project.project_salt_path());
     let id_salt = project.load_project_salt()?;
-    let loaded_catalogs = load_project_catalogs(&project)?;
     rerun_paths.extend(loaded_catalogs.rerun_if_changed_paths().iter().cloned());
     let catalogs = filter_runtime_catalogs(
         loaded_catalogs.catalogs(),

@@ -9,9 +9,12 @@ use thiserror::Error;
 
 use crate::manifest::Manifest;
 use crate::project::{ProjectError, ProjectLayout, resolve_config_relative_path};
-use crate::project_catalogs::{ProjectCatalog, ProjectCatalogError, ProjectCatalogMessage};
+use crate::project_catalogs::{
+    ProjectCatalog, ProjectCatalogError, ProjectCatalogLoadOptions, ProjectCatalogMessage,
+    load_project_catalogs_with_options,
+};
 use crate::project_pipeline::{
-    NativeModuleBuildError, ProjectRuntimeBuildOptions, build_project_runtime_artifacts,
+    NativeModuleBuildError, ProjectRuntimeBuildOptions, build_project_runtime_from_catalogs,
 };
 use crate::web::{
     WebArtifactError, WebArtifactFile, WebArtifactManifestInput, WebArtifactWriteOptions,
@@ -205,8 +208,12 @@ pub fn build_hybrid_web_target(
         });
     }
 
-    let loaded_catalogs = crate::project_catalogs::load_project_catalogs(&project)?;
     let vite = project.config().web.vite.get(&target.name);
+    let mut catalog_options = ProjectCatalogLoadOptions::default();
+    if vite.is_some() {
+        catalog_options = catalog_options.allow_key_mismatch();
+    }
+    let loaded_catalogs = load_project_catalogs_with_options(&project, &catalog_options)?;
     let default_locale = project.config().default_locale.clone();
     let default_catalog = loaded_catalogs
         .catalog(&default_locale)
@@ -282,7 +289,7 @@ pub fn build_hybrid_web_target(
         .collect::<BTreeSet<_>>();
 
     let temp_dir = HybridTempDir::new(&target.name)?;
-    let runtime_output = build_project_runtime_artifacts(
+    let runtime_output = build_project_runtime_from_catalogs(
         &ProjectRuntimeBuildOptions::new(
             options.config_path(),
             temp_dir.path(),
@@ -294,6 +301,8 @@ pub fn build_hybrid_web_target(
         )
         .with_locales(target.locales.clone())
         .with_namespaces(target.namespaces.clone()),
+        &project,
+        &loaded_catalogs,
     )?;
     let runtime_assets =
         runtime_assets_from_manifest(&target.name, runtime_output.manifest_path())?;

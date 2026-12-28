@@ -23,7 +23,10 @@ export function createLocales<const L extends string>(
 
   function match(tag: string, allowed: (locale: L) => boolean, stripExtensions: boolean) {
     if (!rangePattern.test(tag)) return undefined;
-    const parts = tag.toLowerCase().split("-");
+    const normalized = tag.toLowerCase();
+    const explicit = tags.get(normalized);
+    if (explicit !== undefined && allowed(explicit)) return explicit;
+    const parts = normalized.split("-");
     if (stripExtensions) {
       const extension = parts.findIndex((part, index) => index > 0 && part.length === 1);
       if (extension !== -1) parts.splice(extension);
@@ -48,7 +51,7 @@ export function createLocales<const L extends string>(
     header: string | null,
     options: { readonly wildcard?: "match" | "ignore" } = {},
   ): LanguagePreference<L> {
-    const weights = new Map<string, number>();
+    const candidates: { range: string; weight: number }[] = [];
     for (const entry of (header ?? "").split(",")) {
       const [range, quality = "q=1", ...extra] = entry.trim().toLowerCase().split(/\s*;\s*/);
       if (extra.length || !qualityPattern.test(quality)) continue;
@@ -57,15 +60,15 @@ export function createLocales<const L extends string>(
       } else if (!rangePattern.test(range)) {
         continue;
       }
-      const weight = Number(quality.slice(2));
-      const previous = weights.get(range);
-      weights.set(range, previous === 0 || weight === 0 ? 0 : Math.max(weight, previous ?? 0));
+      candidates.push({ range, weight: Number(quality.slice(2)) });
     }
-    const excludes = new Set([...weights].filter(([, weight]) => weight === 0).map(([tag]) => tag));
+    const excludes = new Set(candidates.filter(({ weight }) => weight === 0).map(({ range }) => range));
     const allowed = (locale: L) => !excludes.has(locale.toLowerCase());
-    for (const [tag, weight] of [...weights].sort(([, a], [, b]) => b - a)) {
+    for (const { range, weight } of candidates.sort((a, b) => b.weight - a.weight)) {
       if (weight === 0) continue;
-      const locale = tag === "*" ? order.find(allowed) : match(tag, allowed, false);
+      const locale = range === "*"
+        ? excludes.has("*") ? undefined : order.find(allowed)
+        : match(range, allowed, options.wildcard !== "ignore");
       if (locale !== undefined) return { kind: "match", locale };
     }
     if (excludes.has("*") || !order.some(allowed)) return { kind: "not-acceptable" };
