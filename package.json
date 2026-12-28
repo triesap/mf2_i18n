@@ -3,6 +3,6 @@
   "private": true,
   "packageManager": "pnpm@10.30.3",
   "scripts": {
-    "test:js": "pnpm --filter @mf2-i18n/cli test"
+    "test:js": "pnpm --filter @mf2-i18n/cli test && pnpm --filter @mf2-i18n/web test"
   }
 }
