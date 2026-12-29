@@ -1,9 +1,113 @@
-# Hybrid Vite catalog
+# Vite catalog
 
 The Vite profile is an explicit adapter for a named hybrid web target. One
 generated catalog can serve Astro static rendering, SvelteKit adapter-node and
 a Vite browser application. Application code selects the locale and renders
 translated strings as text.
+
+## Literal-only delivery
+
+Set `delivery = "literal-only"` on a named Vite profile to build a typed
+projection of static messages. The input can contain both static and formatted
+messages. Strict completeness still checks IDs, arguments, and delivery across
+the selected locales, and the compiler validates all selected messages.
+Only literal IDs appear in the public `MessageId` type. Passing a formatted
+ID to `loadLiterals`' lookup from JavaScript reports that it requires formatting.
+If an app needs a few formatted strings, it can render them in its native
+generator or server and pass the resulting strings into the UI.
+
+Build a matching compiler, local launcher, and pure helper artifact from a
+clean producer checkout. On an extbuild host, run `cargo extbuild doctor`
+before the first install or build. Use Node 24.22.1 and pnpm 10.30.3 for the
+qualified workflow.
+
+```sh
+cargo extbuild run --node-activity install -- pnpm install --frozen-lockfile
+cargo extbuild run --scratch --node-activity read -- \
+  node packages/mf2-i18n-web/package-runtime.ts --literal-only
+```
+
+This invocation uses Cargo and TypeScript and requires no WASM toolchain or
+formatter artifact. It prints the bundle location. Copy its
+`runtime-artifact/` directory as a unit. The manifest has
+`kind: "literal-only"`, ABI 1, the producer source revision and hashes for
+the six ESM and declaration files. The compiler's `doctor`, `build` and
+`check` verify the kind, revision, version, ABI, file hashes and exact
+membership. Use the adjacent `mf2_i18n_cli` binary or install
+`mf2-i18n-cli-0.1.0.tgz` locally with `pnpm add -D --offline`.
+
+```toml
+version = 1
+default_locale = "en"
+source_dirs = ["locales"]
+
+[[web.targets]]
+name = "site"
+mode = "hybrid"
+framework = "vite"
+out_dir = "generated"
+locales = ["en", "fr"]
+namespaces = ["demo"]
+require_complete_catalogs = true
+
+[web.vite.site]
+delivery = "literal-only"
+runtime_artifact = "runtime-artifact"
+locale_order = ["en", "fr"]
+
+[web.vite.site.locale.fr]
+name = "Français"
+direction = "ltr"
+```
+
+Resolve `runtime_artifact` relative to the recipe or use an absolute managed
+path. A literal-only target needs neither a project salt nor a pack fallback
+registry. Supply an existing managed parent for a fresh cohort directory.
+
+```sh
+"$bundle/mf2_i18n_cli" doctor --config mf2_i18n.toml --json
+"$bundle/mf2_i18n_cli" build --target site --config mf2_i18n.toml --out "$cohort"
+"$bundle/mf2_i18n_cli" check --target site --config mf2_i18n.toml --out "$cohort"
+pnpm exec mf2-i18n check --target site --config mf2_i18n.toml --out "$cohort" \
+  --cli-bin "$bundle/mf2_i18n_cli"
+```
+
+Use `./locales`, `./literals`, `./types`, and `./conformance` from the
+same cohort on the server and in the browser. In a workspace wrapper, expose
+those four subpaths. The literal cohort omits formatter entry points,
+formatter argument types, ID maps, packs, and WASM. Include its
+`vite-env.d.ts` with the application's TypeScript inputs.
+
+```ts
+import { documentAttributes, type Locale } from "@fixture/catalog/locales";
+import { loadLiterals } from "@fixture/catalog/literals";
+
+export async function pageCopy(locale: Locale) {
+  const label = await loadLiterals(locale, "demo");
+  return { ...documentAttributes(locale), title: label("demo.nested.label") };
+}
+```
+
+Astro can call the helper during prerender. SvelteKit can call it in SSR or after hydration with a
+validated locale chosen by the app. SSR reads bundled modules, while the
+browser lazily fetches fingerprinted JSON under the configured Vite base.
+Serve those files as `application/json`. A failed fetch is evicted so the
+same lookup can be retried.
+
+The [literal fixture overlays](../fixtures/vite-workspace/literal-only/)
+show the direct subpath imports. To reproduce qualification with
+`wasm-pack` absent from the child processes' PATH, use the checked-in browser
+lock and run these commands. Use the bundle path printed by the first command
+for the second.
+
+```sh
+extbuild runtime status --lock fixtures/vite-workspace/playwright-macos-26-aarch64.json --format json
+cargo extbuild run --scratch --node-activity read -- \
+  node fixtures/vite-workspace/without-formatter.ts packages/mf2-i18n-web/package-runtime.ts --literal-only
+cargo extbuild run --scratch --node-activity install \
+  --runtime-lock fixtures/vite-workspace/playwright-macos-26-aarch64.json -- \
+  node fixtures/vite-workspace/without-formatter.ts fixtures/vite-workspace/qualify.ts "$bundle" --literal-only
+```
 
 ## Build and check
 
@@ -26,6 +130,8 @@ The runtime manifest records ABI 1, the compiler version and full source
 revision, and the SHA-256 of each compiled ESM, declaration, glue and WASM
 file. Distribution is a local artifact workflow. Use a trusted bundle source
 and verify its manifest or separately supplied digest.
+This full formatter bundle is selected by the default Vite delivery
+`"hybrid"`.
 
 Copy the runtime artifact beside the consuming recipe, or set
 `runtime_artifact` to its destination. Paths resolve relative to the config.
