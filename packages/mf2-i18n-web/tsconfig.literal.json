@@ -1,0 +1,4 @@
+{
+  "extends": "./tsconfig.json",
+  "include": ["src/conformance.ts", "src/locales.ts", "src/messages.ts"]
+}

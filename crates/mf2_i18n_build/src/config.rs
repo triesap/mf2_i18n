@@ -129,9 +129,19 @@ pub struct WebConfig {
 pub struct ViteProfile {
     pub runtime_artifact: String,
     #[serde(default)]
+    pub delivery: ViteDelivery,
+    #[serde(default)]
     pub locale_order: Vec<String>,
     #[serde(default)]
     pub locale: BTreeMap<String, ViteLocale>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ViteDelivery {
+    #[default]
+    Hybrid,
+    LiteralOnly,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -211,6 +221,8 @@ pub enum WebStalePolicy {
 pub enum WebTargetConfigError {
     #[error("web.vite.{0} requires a named hybrid target for Vite, Astro or SvelteKit")]
     InvalidViteTarget(String),
+    #[error("web.vite.{0} requires a nonempty runtime_artifact path")]
+    EmptyViteArtifact(String),
     #[error("web target name must not be empty")]
     EmptyTargetName,
     #[error("duplicate web target name {0}")]
@@ -406,7 +418,7 @@ impl WebConfig {
                 ));
             }
         }
-        for name in self.vite.keys() {
+        for (name, profile) in &self.vite {
             if !self.target(name).is_some_and(|target| {
                 target.mode == WebTargetMode::Hybrid
                     && matches!(
@@ -415,6 +427,9 @@ impl WebConfig {
                     )
             }) {
                 return Err(WebTargetConfigError::InvalidViteTarget(name.clone()));
+            }
+            if profile.runtime_artifact.trim().is_empty() {
+                return Err(WebTargetConfigError::EmptyViteArtifact(name.clone()));
             }
         }
         Ok(())

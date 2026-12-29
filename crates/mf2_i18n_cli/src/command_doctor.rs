@@ -34,7 +34,12 @@ pub fn run_doctor(options: &DoctorOptions) -> Result<DoctorReport, DoctorCommand
     let project = ProjectLayout::load(&options.config_path)?;
     let vite = &project.config().web.vite;
     if !vite.is_empty() {
-        project.load_project_salt()?;
+        if vite
+            .values()
+            .any(|profile| profile.delivery == mf2_i18n_build::config::ViteDelivery::Hybrid)
+        {
+            project.load_project_salt()?;
+        }
         for source in &project.config().sources {
             let path = mf2_i18n_build::project::resolve_config_relative_path(
                 &options.config_path,

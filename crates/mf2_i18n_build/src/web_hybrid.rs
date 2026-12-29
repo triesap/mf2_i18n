@@ -7,14 +7,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
 
+use crate::config::{ViteDelivery, ViteLocale, ViteProfile, WebTargetConfig};
 use crate::manifest::Manifest;
 use crate::project::{ProjectError, ProjectLayout, resolve_config_relative_path};
 use crate::project_catalogs::{
-    ProjectCatalog, ProjectCatalogError, ProjectCatalogLoadOptions, ProjectCatalogMessage,
-    load_project_catalogs_with_options,
+    ProjectCatalog, ProjectCatalogError, ProjectCatalogLoad, ProjectCatalogLoadOptions,
+    ProjectCatalogMessage, load_project_catalogs_with_options,
 };
 use crate::project_pipeline::{
     NativeModuleBuildError, ProjectRuntimeBuildOptions, build_project_runtime_from_catalogs,
+    compile_catalog_message,
 };
 use crate::web::{
     WebArtifactError, WebArtifactFile, WebArtifactManifestInput, WebArtifactWriteOptions,
@@ -195,98 +197,27 @@ pub fn build_hybrid_web_target(
     options: &HybridWebBuildOptions,
 ) -> Result<HybridWebBuildOutput, HybridWebBuildError> {
     let project = ProjectLayout::load_or_default(options.config_path())?;
-    project.config().validate_web_targets()?;
-    let target = project
-        .config()
-        .web
-        .target(options.target_name())
-        .ok_or_else(|| HybridWebBuildError::MissingTarget(options.target_name().to_owned()))?
-        .clone();
-    if target.mode != WebTargetMode::Hybrid {
-        return Err(HybridWebBuildError::UnsupportedTargetMode {
-            target: target.name.clone(),
-        });
-    }
-
+    let target = hybrid_target(&project, options)?;
     let vite = project.config().web.vite.get(&target.name);
-    let mut catalog_options = ProjectCatalogLoadOptions::default();
-    if vite.is_some() {
-        catalog_options = catalog_options.allow_key_mismatch();
+    if vite.is_some_and(|profile| profile.delivery == ViteDelivery::LiteralOnly) {
+        return Err(ViteProfileError::Config(
+            "use build_literal_vite_target for literal-only delivery".into(),
+        )
+        .into());
     }
-    let loaded_catalogs = load_project_catalogs_with_options(&project, &catalog_options)?;
-    let default_locale = project.config().default_locale.clone();
-    let default_catalog = loaded_catalogs
-        .catalog(&default_locale)
-        .ok_or_else(|| ProjectCatalogError::MissingDefaultLocale(default_locale.clone()))?;
-    let namespace_filter = (!target.namespaces.is_empty()).then_some(target.namespaces.as_slice());
-    let message_metadata =
-        collect_web_message_metadata(&default_locale, default_catalog, namespace_filter)?;
-    let message_plan =
-        classify_hybrid_messages(&default_locale, default_catalog, namespace_filter)?;
-    let mut namespaces = namespaces_from_metadata(&message_metadata);
-    let supported_locales = filtered_supported_locales(
-        loaded_catalogs.catalogs().keys().cloned().collect(),
-        &target.locales,
-    );
-    let mut vite_files = Vec::new();
-    let vite_registry = if let Some(profile) = vite {
-        let selected = if target.locales.is_empty() {
-            &supported_locales
-        } else {
-            &target.locales
-        };
-        let registry = locale_order(profile, selected, &default_locale)?;
-        for locale in selected {
-            if loaded_catalogs.catalog(locale).is_none() {
-                return Err(ViteProfileError::Config(format!(
-                    "selected catalog locale {locale} is missing"
-                ))
-                .into());
-            }
-        }
-        namespaces.extend(target.namespaces.iter().cloned());
-        namespaces.sort();
-        namespaces.dedup();
-        if namespaces
-            .iter()
-            .any(|ns| ns.contains(['/', '\\', '?', '#']) || ns == "." || ns == "..")
-        {
-            return Err(ViteProfileError::Config(
-                "namespace cannot be used as a Vite asset filename".into(),
-            )
-            .into());
-        }
-        vite_files = load_vite_artifact(options.config_path(), profile)?;
-        Some(registry)
-    } else {
-        None
-    };
-    if target.require_complete_catalogs {
-        let locales = if target.locales.is_empty() {
-            &supported_locales
-        } else {
-            &target.locales
-        };
-        for locale in locales.iter().filter(|locale| **locale != default_locale) {
-            let catalog = loaded_catalogs.catalog(locale).ok_or_else(|| {
-                HybridWebBuildError::IncompleteCatalog {
-                    locale: locale.clone(),
-                }
-            })?;
-            if collect_web_message_metadata(locale, catalog, namespace_filter)? != message_metadata
-                || classify_hybrid_messages(locale, catalog, namespace_filter)? != message_plan
-            {
-                return Err(HybridWebBuildError::IncompleteCatalog {
-                    locale: locale.clone(),
-                });
-            }
-        }
-    }
-    let static_message_ids = message_plan
-        .static_messages
-        .iter()
-        .map(|route| route.id.clone())
-        .collect::<BTreeSet<_>>();
+    let PreparedCatalogs {
+        loaded_catalogs,
+        default_locale: _,
+        message_metadata,
+        message_plan,
+        namespaces,
+        vite_registry,
+    } = prepare_catalogs(&project, target, vite)?;
+    let mut vite_files = vite
+        .map(|profile| load_vite_artifact(options.config_path(), profile))
+        .transpose()?
+        .unwrap_or_default();
+    let static_message_ids = literal_ids(&message_plan);
 
     let temp_dir = HybridTempDir::new(&target.name)?;
     let runtime_output = build_project_runtime_from_catalogs(
@@ -369,35 +300,12 @@ pub fn build_hybrid_web_target(
         .into_bytes(),
     )?);
     if let Some((order, definitions)) = &vite_registry {
-        let catalog_inputs = order
-            .iter()
-            .map(|locale| {
-                let values = loaded_catalogs
-                    .catalog(locale)
-                    .expect("selected catalog")
-                    .iter()
-                    .filter(|(_, message)| {
-                        target.namespaces.is_empty()
-                            || target.namespaces.contains(&message.namespace)
-                    })
-                    .map(|(id, message)| (id, &message.value))
-                    .collect::<BTreeMap<_, _>>();
-                Ok((locale, crate::manifest::sha256_hex(&json_bytes(&values)?)))
-            })
-            .collect::<Result<BTreeMap<_, _>, serde_json::Error>>()?;
-        artifact_files.push(WebArtifactFile::new(
-            "catalog-inputs.json",
-            json_bytes(&serde_json::json!({
-                "schema": 1,
-                "catalogs": catalog_inputs,
-                "requireCompleteCatalogs": target.require_complete_catalogs,
-            }))?,
-        )?);
+        artifact_files.push(catalog_inputs_file(&loaded_catalogs, target, order)?);
         artifact_files.append(&mut vite_files);
         append_bindings(
             &mut artifact_files,
             &message_plan,
-            &runtime_assets,
+            Some(&runtime_assets),
             order,
             definitions,
         )?;
@@ -452,10 +360,241 @@ pub fn build_hybrid_web_target(
         runtime_assets,
         message_plan,
         default_locale: runtime_output.default_locale().to_owned(),
-        supported_locales,
+        supported_locales: runtime_output.supported_locales().to_vec(),
         namespaces,
         message_metadata,
     })
+}
+
+pub fn build_literal_vite_target(
+    options: &HybridWebBuildOptions,
+) -> Result<WebArtifactWriteOutput, HybridWebBuildError> {
+    let project = ProjectLayout::load_or_default(options.config_path())?;
+    let target = hybrid_target(&project, options)?;
+    let profile = project
+        .config()
+        .web
+        .vite
+        .get(&target.name)
+        .filter(|profile| profile.delivery == ViteDelivery::LiteralOnly)
+        .ok_or_else(|| {
+            ViteProfileError::Config("target must select literal-only Vite delivery".into())
+        })?;
+    if options.dto_types() {
+        return Err(ViteProfileError::Config(
+            "literal-only Vite delivery generates its own types; omit --dto-types".into(),
+        )
+        .into());
+    }
+    let PreparedCatalogs {
+        loaded_catalogs,
+        default_locale,
+        message_plan,
+        namespaces,
+        vite_registry,
+        ..
+    } = prepare_catalogs(&project, target, Some(profile))?;
+    let (order, definitions) = vite_registry.expect("Vite locale registry");
+    // Validate every selected source message, including formatted messages
+    // omitted from the projection. The compiled programs are discarded.
+    for locale in &order {
+        for (id, message) in loaded_catalogs.catalog(locale).expect("selected catalog") {
+            if target.namespaces.is_empty() || target.namespaces.contains(&message.namespace) {
+                compile_catalog_message(locale, id, message)?;
+            }
+        }
+    }
+
+    let mut files = load_vite_artifact(options.config_path(), profile)?;
+    files.extend(static_message_files(
+        loaded_catalogs.catalogs(),
+        &target.locales,
+        &target.namespaces,
+        &literal_ids(&message_plan),
+    )?);
+    files.push(WebArtifactFile::new(
+        "types.ts",
+        crate::web_metadata::render_web_typescript_catalog_types(
+            &default_locale,
+            &order,
+            &namespaces,
+            message_plan
+                .static_messages
+                .iter()
+                .map(|route| route.id.as_str()),
+        )
+        .into_bytes(),
+    )?);
+    files.push(catalog_inputs_file(&loaded_catalogs, target, &order)?);
+    append_bindings(&mut files, &message_plan, None, &order, &definitions)?;
+
+    let out_dir = options
+        .out_dir_override()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| resolve_config_relative_path(options.config_path(), &target.out_dir));
+    Ok(write_immutable_web_artifacts(
+        &out_dir,
+        &WebArtifactManifestInput {
+            target: target.name.clone(),
+            mode: target.mode,
+            framework: target.framework,
+            default_locale,
+            supported_locales: order,
+            namespaces,
+        },
+        files,
+        options.check(),
+    )?)
+}
+
+fn literal_ids(plan: &HybridMessagePlan) -> BTreeSet<String> {
+    plan.static_messages
+        .iter()
+        .map(|route| route.id.clone())
+        .collect()
+}
+
+fn hybrid_target<'a>(
+    project: &'a ProjectLayout,
+    options: &HybridWebBuildOptions,
+) -> Result<&'a WebTargetConfig, HybridWebBuildError> {
+    project.config().validate_web_targets()?;
+    let target = project
+        .config()
+        .web
+        .target(options.target_name())
+        .ok_or_else(|| HybridWebBuildError::MissingTarget(options.target_name().to_owned()))?;
+    if target.mode != WebTargetMode::Hybrid {
+        return Err(HybridWebBuildError::UnsupportedTargetMode {
+            target: target.name.clone(),
+        });
+    }
+    Ok(target)
+}
+
+struct PreparedCatalogs {
+    loaded_catalogs: ProjectCatalogLoad,
+    default_locale: String,
+    message_metadata: Vec<WebMessageMetadata>,
+    message_plan: HybridMessagePlan,
+    namespaces: Vec<String>,
+    vite_registry: Option<(Vec<String>, BTreeMap<String, ViteLocale>)>,
+}
+
+fn prepare_catalogs(
+    project: &ProjectLayout,
+    target: &WebTargetConfig,
+    vite: Option<&ViteProfile>,
+) -> Result<PreparedCatalogs, HybridWebBuildError> {
+    let mut catalog_options = ProjectCatalogLoadOptions::default();
+    if vite.is_some() {
+        catalog_options = catalog_options.allow_key_mismatch();
+    }
+    let loaded_catalogs = load_project_catalogs_with_options(project, &catalog_options)?;
+    let default_locale = project.config().default_locale.clone();
+    let default_catalog = loaded_catalogs
+        .catalog(&default_locale)
+        .ok_or_else(|| ProjectCatalogError::MissingDefaultLocale(default_locale.clone()))?;
+    let namespace_filter = (!target.namespaces.is_empty()).then_some(target.namespaces.as_slice());
+    let message_metadata =
+        collect_web_message_metadata(&default_locale, default_catalog, namespace_filter)?;
+    let message_plan =
+        classify_hybrid_messages(&default_locale, default_catalog, namespace_filter)?;
+    let mut namespaces = namespaces_from_metadata(&message_metadata);
+    let supported_locales = filtered_supported_locales(
+        loaded_catalogs.catalogs().keys().cloned().collect(),
+        &target.locales,
+    );
+    let vite_registry = if let Some(profile) = vite {
+        let selected = if target.locales.is_empty() {
+            &supported_locales
+        } else {
+            &target.locales
+        };
+        let registry = locale_order(profile, selected, &default_locale)?;
+        for locale in selected {
+            if loaded_catalogs.catalog(locale).is_none() {
+                return Err(ViteProfileError::Config(format!(
+                    "selected catalog locale {locale} is missing"
+                ))
+                .into());
+            }
+        }
+        namespaces.extend(target.namespaces.iter().cloned());
+        namespaces.sort();
+        namespaces.dedup();
+        if namespaces
+            .iter()
+            .any(|ns| ns.contains(['/', '\\', '?', '#']) || ns == "." || ns == "..")
+        {
+            return Err(ViteProfileError::Config(
+                "namespace cannot be used as a Vite asset filename".into(),
+            )
+            .into());
+        }
+        Some(registry)
+    } else {
+        None
+    };
+    if target.require_complete_catalogs {
+        let locales = if target.locales.is_empty() {
+            &supported_locales
+        } else {
+            &target.locales
+        };
+        for locale in locales.iter().filter(|locale| **locale != default_locale) {
+            let catalog = loaded_catalogs.catalog(locale).ok_or_else(|| {
+                HybridWebBuildError::IncompleteCatalog {
+                    locale: locale.clone(),
+                }
+            })?;
+            if collect_web_message_metadata(locale, catalog, namespace_filter)? != message_metadata
+                || classify_hybrid_messages(locale, catalog, namespace_filter)? != message_plan
+            {
+                return Err(HybridWebBuildError::IncompleteCatalog {
+                    locale: locale.clone(),
+                });
+            }
+        }
+    }
+    Ok(PreparedCatalogs {
+        loaded_catalogs,
+        default_locale,
+        message_metadata,
+        message_plan,
+        namespaces,
+        vite_registry,
+    })
+}
+
+fn catalog_inputs_file(
+    loaded_catalogs: &ProjectCatalogLoad,
+    target: &WebTargetConfig,
+    order: &[String],
+) -> Result<WebArtifactFile, HybridWebBuildError> {
+    let catalog_inputs = order
+        .iter()
+        .map(|locale| {
+            let values = loaded_catalogs
+                .catalog(locale)
+                .expect("selected catalog")
+                .iter()
+                .filter(|(_, message)| {
+                    target.namespaces.is_empty() || target.namespaces.contains(&message.namespace)
+                })
+                .map(|(id, message)| (id, &message.value))
+                .collect::<BTreeMap<_, _>>();
+            Ok((locale, crate::manifest::sha256_hex(&json_bytes(&values)?)))
+        })
+        .collect::<Result<BTreeMap<_, _>, serde_json::Error>>()?;
+    Ok(WebArtifactFile::new(
+        "catalog-inputs.json",
+        json_bytes(&serde_json::json!({
+            "schema": 1,
+            "catalogs": catalog_inputs,
+            "requireCompleteCatalogs": target.require_complete_catalogs,
+        }))?,
+    )?)
 }
 
 fn runtime_assets_from_manifest(

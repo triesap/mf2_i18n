@@ -19,6 +19,12 @@ export function own(value: unknown, key: string): unknown {
     : undefined;
 }
 
+export async function fetchLiteralAsset(url: string): Promise<unknown> {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`Could not load MF2 literals: ${response.status} ${url}`);
+  return response.json();
+}
+
 export function memoize<K, V>(load: (key: K) => Promise<V>) {
   const pending = new Map<K, Promise<V>>();
   function get(key: K): Promise<V> {
@@ -61,6 +67,9 @@ export function createMessages<L extends string, N extends string, const R exten
       : undefined;
     return (id: LiteralId<R> & IdIn<R, S>): string => {
       const route = own(routes, id) as Route | undefined;
+      if (route?.namespace === namespace && route.delivery === "runtime") {
+        throw new Error(`Expected an MF2 literal in ${namespace}: ${id} requires formatting`);
+      }
       if (route?.namespace !== namespace || route.delivery !== "static-json") {
         throw new Error(`Expected an MF2 literal in ${namespace}: ${id}`);
       }

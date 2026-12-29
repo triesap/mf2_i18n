@@ -1038,20 +1038,7 @@ fn compile_catalog_pack(
     let mut messages = BTreeMap::new();
 
     for (key, message) in catalog {
-        let parsed =
-            parse_message(&message.value).map_err(|error| NativeModuleBuildError::Parse {
-                locale: locale.to_owned(),
-                key: key.clone(),
-                message: error.message,
-                line: error.span.line,
-                column: error.span.column,
-            })?;
-        let compiled =
-            compile_message(&parsed).map_err(|source| NativeModuleBuildError::Compile {
-                locale: locale.to_owned(),
-                key: key.clone(),
-                source,
-            })?;
+        let compiled = compile_catalog_message(locale, key, message)?;
         let message_id =
             id_map
                 .get(key)
@@ -1059,7 +1046,7 @@ fn compile_catalog_pack(
                     locale: locale.to_owned(),
                     key: key.clone(),
                 })?;
-        messages.insert(message_id, compiled.program);
+        messages.insert(message_id, compiled);
     }
 
     Ok(encode_pack(&PackBuildInput {
@@ -1070,6 +1057,27 @@ fn compile_catalog_pack(
         build_epoch_ms: 0,
         messages,
     }))
+}
+
+pub(crate) fn compile_catalog_message(
+    locale: &str,
+    key: &str,
+    message: &crate::project_catalogs::ProjectCatalogMessage,
+) -> Result<mf2_i18n_core::BytecodeProgram, NativeModuleBuildError> {
+    let parsed = parse_message(&message.value).map_err(|error| NativeModuleBuildError::Parse {
+        locale: locale.to_owned(),
+        key: key.to_owned(),
+        message: error.message,
+        line: error.span.line,
+        column: error.span.column,
+    })?;
+    Ok(compile_message(&parsed)
+        .map_err(|source| NativeModuleBuildError::Compile {
+            locale: locale.to_owned(),
+            key: key.to_owned(),
+            source,
+        })?
+        .program)
 }
 
 fn render_generated_module(

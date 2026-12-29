@@ -23,7 +23,7 @@ pub use mf2_i18n_build::{
     WebJsonModeParseError, WebJsonUnsupportedKind, WebMessageArg, WebMessageMetadata,
     WebMessageMetadataError, WebPreset, WebStalePolicy, WebTargetConfig, WebTargetConfigError,
     WebTargetMode, build_docusaurus_web_target, build_generated_message_keys,
-    build_hybrid_web_target, build_leptos_target, build_native_module,
+    build_hybrid_web_target, build_leptos_target, build_literal_vite_target, build_native_module,
     build_native_module_for_cargo, build_plain_json_web_target, build_project_runtime_artifacts,
     build_runtime_web_target, classify_hybrid_messages, collect_message_metadata,
     collect_web_message_metadata, export_web_json, infer_message_args, infer_web_message_args,

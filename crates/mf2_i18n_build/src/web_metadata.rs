@@ -133,15 +133,12 @@ pub fn render_web_typescript_metadata_types(
     namespaces: &[String],
     message_metadata: &[WebMessageMetadata],
 ) -> String {
-    let message_ids = if message_metadata.is_empty() {
-        "never".to_string()
-    } else {
-        message_metadata
-            .iter()
-            .map(|message| format!("  | {}", json_string(&message.id)))
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
+    let catalog_types = render_web_typescript_catalog_types(
+        default_locale,
+        supported_locales,
+        namespaces,
+        message_metadata.iter().map(|message| message.id.as_str()),
+    );
     let message_args = if message_metadata.is_empty() {
         "Record<never, never>".to_string()
     } else {
@@ -160,12 +157,31 @@ pub fn render_web_typescript_metadata_types(
     };
 
     format!(
-        "export const DEFAULT_LOCALE = {} as const;\nexport const SUPPORTED_LOCALES = [{}] as const;\nexport type Locale = typeof SUPPORTED_LOCALES[number];\nexport const MESSAGE_NAMESPACES = [{}] as const;\nexport type Namespace = typeof MESSAGE_NAMESPACES[number];\nexport type MessageId =\n{};\nexport type MessageArgsById = {};\nexport type ArgsFor<TMessageId extends MessageId> = MessageArgsById[TMessageId];\nexport type Mf2DateTimeArg = {{ readonly type: \"datetime\"; readonly unixMilliseconds: number; readonly unixSeconds?: never }} | {{ readonly type: \"datetime\"; readonly unixSeconds: number; readonly unixMilliseconds?: never }};\nexport type Mf2CurrencyArg = {{ readonly type: \"currency\"; readonly value: number; readonly code: string }};\nexport type Mf2RuntimeArg = string | number | boolean | Mf2DateTimeArg | Mf2CurrencyArg;\n",
+        "{catalog_types}export type MessageArgsById = {};\nexport type ArgsFor<TMessageId extends MessageId> = MessageArgsById[TMessageId];\nexport type Mf2DateTimeArg = {{ readonly type: \"datetime\"; readonly unixMilliseconds: number; readonly unixSeconds?: never }} | {{ readonly type: \"datetime\"; readonly unixSeconds: number; readonly unixMilliseconds?: never }};\nexport type Mf2CurrencyArg = {{ readonly type: \"currency\"; readonly value: number; readonly code: string }};\nexport type Mf2RuntimeArg = string | number | boolean | Mf2DateTimeArg | Mf2CurrencyArg;\n",
+        message_args,
+    )
+}
+
+pub(crate) fn render_web_typescript_catalog_types<'a>(
+    default_locale: &str,
+    supported_locales: &[String],
+    namespaces: &[String],
+    ids: impl Iterator<Item = &'a str>,
+) -> String {
+    let ids = ids
+        .map(|id| format!("  | {}", json_string(id)))
+        .collect::<Vec<_>>();
+    let message_ids = if ids.is_empty() {
+        "never".to_owned()
+    } else {
+        ids.join("\n")
+    };
+    format!(
+        "export const DEFAULT_LOCALE = {} as const;\nexport const SUPPORTED_LOCALES = [{}] as const;\nexport type Locale = typeof SUPPORTED_LOCALES[number];\nexport const MESSAGE_NAMESPACES = [{}] as const;\nexport type Namespace = typeof MESSAGE_NAMESPACES[number];\nexport type MessageId =\n{};\n",
         json_string(default_locale),
         render_string_array(supported_locales),
         render_string_array(namespaces),
         message_ids,
-        message_args,
     )
 }
 

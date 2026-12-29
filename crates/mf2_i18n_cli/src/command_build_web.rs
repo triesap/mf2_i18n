@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 
+use mf2_i18n_build::config::ViteDelivery;
+use mf2_i18n_build::web_hybrid::build_literal_vite_target;
 use mf2_i18n_build::{
     DocusaurusWebBuildError, DocusaurusWebBuildOptions, HybridWebBuildError, HybridWebBuildOptions,
     PlainJsonWebBuildError, PlainJsonWebBuildOptions, ProjectError, ProjectLayout,
@@ -92,7 +94,17 @@ pub fn run_build_web(options: &BuildWebOptions) -> Result<(), BuildWebCommandErr
                 build_options = build_options.with_out_dir(out_dir);
             }
 
-            build_hybrid_web_target(&build_options)?;
+            if project
+                .config()
+                .web
+                .vite
+                .get(&target.name)
+                .is_some_and(|profile| profile.delivery == ViteDelivery::LiteralOnly)
+            {
+                build_literal_vite_target(&build_options)?;
+            } else {
+                build_hybrid_web_target(&build_options)?;
+            }
         }
     }
 

@@ -80,7 +80,7 @@ pub use crate::web_docusaurus::{
 };
 pub use crate::web_hybrid::{
     HybridWebAssets, HybridWebBuildError, HybridWebBuildOptions, HybridWebBuildOutput,
-    build_hybrid_web_target,
+    build_hybrid_web_target, build_literal_vite_target,
 };
 pub use crate::web_json::{
     PlainJsonWebBuildError, PlainJsonWebBuildOptions, PlainJsonWebBuildOutput, WebJsonExportError,

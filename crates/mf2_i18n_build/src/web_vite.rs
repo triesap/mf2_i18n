@@ -4,11 +4,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use mf2_i18n_core::LanguageTag;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::json;
 use thiserror::Error;
 
-use crate::config::{ViteLocale, ViteProfile, WritingDirection};
+use crate::config::{ViteDelivery, ViteLocale, ViteProfile, WritingDirection};
 use crate::manifest::sha256_hex;
 use crate::project::resolve_config_relative_path;
 use crate::web::{WebArtifactError, WebArtifactFile};
@@ -19,15 +19,17 @@ const ABI: u32 = 1;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const COMPILER_REVISION: Option<&str> = option_env!("MF2_I18N_WEB_REVISION");
 const ARTIFACT_MANIFEST: &str = "runtime-artifact.json";
-const MEMBERS: &[&str] = &[
-    "runtime/assets.d.ts",
-    "runtime/assets.js",
+const LITERAL_MEMBERS: &[&str] = &[
     "runtime/conformance.d.ts",
     "runtime/conformance.js",
     "runtime/locales.d.ts",
     "runtime/locales.js",
     "runtime/messages.d.ts",
     "runtime/messages.js",
+];
+const FORMATTER_MEMBERS: &[&str] = &[
+    "runtime/assets.d.ts",
+    "runtime/assets.js",
     "runtime/prepare.d.ts",
     "runtime/prepare.js",
     "wasm/mf2_i18n_wasm.d.ts",
@@ -50,9 +52,11 @@ pub enum ViteProfileError {
     Output(#[from] WebArtifactError),
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RuntimeArtifact {
+    #[serde(default)]
+    kind: ViteDelivery,
     abi: u32,
     version: String,
     revision: String,
@@ -102,26 +106,76 @@ pub(crate) fn load_vite_artifact(
             ),
         ));
     }
-    if artifact.files.len() != MEMBERS.len()
-        || MEMBERS
-            .iter()
-            .any(|path| !artifact.files.contains_key(*path))
+    if artifact.kind != profile.delivery {
+        return Err(error(
+            &root,
+            format!(
+                "expected {:?} artifacts, found {:?}",
+                profile.delivery, artifact.kind
+            ),
+        ));
+    }
+    let members = LITERAL_MEMBERS
+        .iter()
+        .copied()
+        .chain(
+            FORMATTER_MEMBERS
+                .iter()
+                .copied()
+                .filter(|_| profile.delivery == ViteDelivery::Hybrid),
+        )
+        .collect::<BTreeSet<_>>();
+    if !members
+        .iter()
+        .copied()
+        .eq(artifact.files.keys().map(String::as_str))
     {
         return Err(error(
             &root,
             "runtime manifest has incorrect file membership".into(),
         ));
     }
-    let mut files = Vec::with_capacity(MEMBERS.len() + 1);
-    for name in MEMBERS {
+    let mut files = Vec::with_capacity(members.len() + 1);
+    for name in members {
         let bytes = read(name)?;
-        if artifact.files[*name] != sha256_hex(&bytes) {
+        if artifact.files[name] != sha256_hex(&bytes) {
             return Err(error(&root.join(name), "SHA-256 mismatch".into()));
         }
         files.push(WebArtifactFile::new(name, bytes)?);
     }
     files.push(WebArtifactFile::new(ARTIFACT_MANIFEST, manifest_bytes)?);
+    let paths = files
+        .iter()
+        .map(WebArtifactFile::relative_path)
+        .collect::<BTreeSet<_>>();
+    verify_artifact_members(&root, Path::new(""), &paths)?;
     Ok(files)
+}
+
+fn verify_artifact_members(
+    root: &Path,
+    relative: &Path,
+    paths: &BTreeSet<&Path>,
+) -> Result<(), ViteProfileError> {
+    let directory = root.join(relative);
+    let io = |error: std::io::Error| ViteProfileError::Artifact {
+        path: directory.clone(),
+        message: error.to_string(),
+    };
+    for entry in fs::read_dir(&directory).map_err(io)? {
+        let entry = entry.map_err(io)?;
+        let member = relative.join(entry.file_name());
+        let kind = entry.file_type().map_err(io)?;
+        if kind.is_dir() && paths.iter().any(|path| path.starts_with(&member)) {
+            verify_artifact_members(root, &member, paths)?;
+        } else if !kind.is_file() || !paths.contains(member.as_path()) {
+            return Err(ViteProfileError::Artifact {
+                path: entry.path(),
+                message: "unexpected runtime artifact member".into(),
+            });
+        }
+    }
+    Ok(())
 }
 
 pub fn check_vite_runtime(
@@ -197,7 +251,7 @@ pub(crate) fn locale_order(
 pub(crate) fn append_bindings(
     files: &mut Vec<WebArtifactFile>,
     plan: &HybridMessagePlan,
-    assets: &RuntimeWebAssets,
+    assets: Option<&RuntimeWebAssets>,
     order: &[String],
     definitions: &BTreeMap<String, ViteLocale>,
 ) -> Result<(), ViteProfileError> {
@@ -241,11 +295,20 @@ pub(crate) fn append_bindings(
                 relative.display()
             )));
         }
-        literal_loaders.entry(locale).or_default().push(format!(
-            "[{}]: () => import({}).then(m => m.default)",
-            json!(namespace),
-            json!(format!("./{}", file.relative_path().display()))
-        ));
+        let path = format!("./{}", file.relative_path().display());
+        let import_json = format!("() => import({}).then(m => m.default)", json!(path));
+        let load = if assets.is_none() {
+            format!(
+                "import.meta.env.SSR ? {import_json} : () => import({}).then(m => fetchLiteralAsset(m.default))",
+                json!(format!("{path}?url&no-inline"))
+            )
+        } else {
+            import_json
+        };
+        literal_loaders
+            .entry(locale)
+            .or_default()
+            .push(format!("[{}]: {load}", json!(namespace)));
     }
     let loaders = literal_loaders
         .into_iter()
@@ -256,7 +319,7 @@ pub(crate) fn append_bindings(
         files,
         "literals.ts",
         format!(
-            "import {{ createMessages }} from './runtime/messages.js';\n\
+            "import {{ createMessages{} }} from './runtime/messages.js';\n\
          import type {{ IdIn, LiteralId }} from './runtime/messages.js';\n\
          import {{ SUPPORTED_LOCALES, MESSAGE_NAMESPACES }} from './types';\n\
          import type {{ Namespace }} from './types';\n\
@@ -264,10 +327,34 @@ pub(crate) fn append_bindings(
          export const messages = createMessages(SUPPORTED_LOCALES, MESSAGE_NAMESPACES, routes, {{\n  {loaders}\n}});\n\
          export const {{ loadLiterals }} = messages;\n\
          export type LiteralMessageId = LiteralId<typeof routes>;\n\
-         export type LiteralMessageIdIn<N extends Namespace> = LiteralMessageId & IdIn<typeof routes, N>;\n"
+         export type LiteralMessageIdIn<N extends Namespace> = LiteralMessageId & IdIn<typeof routes, N>;\n",
+            if assets.is_none() {
+                ", fetchLiteralAsset"
+            } else {
+                ""
+            },
         ),
     )?;
 
+    if let Some(assets) = assets {
+        append_formatter_bindings(files, assets)?;
+    } else {
+        push(
+            files,
+            "vite-env.d.ts",
+            "interface ImportMetaEnv { readonly SSR: boolean }\n\
+            interface ImportMeta { readonly env: ImportMetaEnv }\n\
+            declare module '*?url&no-inline' { const url: string; export default url; }\n"
+                .into(),
+        )?;
+    }
+    Ok(append_package_bindings(files, assets.is_some())?)
+}
+
+fn append_formatter_bindings(
+    files: &mut Vec<WebArtifactFile>,
+    assets: &RuntimeWebAssets,
+) -> Result<(), ViteProfileError> {
     let packs = assets
         .packs
         .iter()
@@ -347,6 +434,13 @@ pub(crate) fn append_bindings(
         declare module '*?raw' { const text: string; export default text; }\n"
             .into(),
     )?;
+    Ok(())
+}
+
+fn append_package_bindings(
+    files: &mut Vec<WebArtifactFile>,
+    formatter: bool,
+) -> Result<(), WebArtifactError> {
     push(
         files,
         "conformance.ts",
@@ -358,17 +452,11 @@ pub(crate) fn append_bindings(
         export const checkCatalogLiterals = () => checkCatalog(inventory, loadLiterals);\n"
             .into(),
     )?;
-    let exports = [
-        "locales",
-        "literals",
-        "server",
-        "browser",
-        "types",
-        "conformance",
-    ]
-    .into_iter()
-    .map(|entry| (format!("./{entry}"), format!("./{entry}.ts")))
-    .collect::<BTreeMap<_, _>>();
+    let exports = ["locales", "literals", "types", "conformance"]
+        .into_iter()
+        .chain(["server", "browser"].into_iter().filter(|_| formatter))
+        .map(|entry| (format!("./{entry}"), format!("./{entry}.ts")))
+        .collect::<BTreeMap<_, _>>();
     push(
         files,
         "package.json",
@@ -412,6 +500,39 @@ fn push(
 mod tests {
     use super::locale_order;
     use crate::config::ViteProfile;
+
+    #[test]
+    fn literal_bindings_keep_routes_without_formatter_exports() {
+        let route = |name: &str, delivery| super::HybridMessageRoute {
+            id: format!("demo.{name}"),
+            namespace: "demo".into(),
+            message_path: name.into(),
+            delivery,
+        };
+        use crate::web_metadata::HybridMessageDelivery::{Runtime, StaticJson};
+        let plan = super::HybridMessagePlan {
+            static_messages: vec![route("label", StaticJson)],
+            runtime_messages: vec![route("greeting", Runtime)],
+        };
+        let mut files =
+            vec![super::WebArtifactFile::new("messages/en/demo.json", b"{}".to_vec()).unwrap()];
+        super::append_bindings(&mut files, &plan, None, &["en".into()], &Default::default())
+            .unwrap();
+        let content = |path: &str| {
+            let file = files
+                .iter()
+                .find(|file| file.relative_path() == std::path::Path::new(path))
+                .unwrap();
+            std::str::from_utf8(file.bytes()).unwrap()
+        };
+        assert!(content("routes.ts").contains("\"demo.greeting\""));
+        assert!(content("literals.ts").contains("demo.json?url&no-inline"));
+        assert!(content("vite-env.d.ts").starts_with("interface ImportMetaEnv"));
+        let manifest: serde_json::Value = serde_json::from_str(content("package.json")).unwrap();
+        assert_eq!(manifest["exports"].as_object().unwrap().len(), 4);
+        assert!(manifest["exports"].get("./browser").is_none());
+        assert!(manifest["exports"].get("./server").is_none());
+    }
 
     #[test]
     fn validates_and_orders_catalog_locales() {
