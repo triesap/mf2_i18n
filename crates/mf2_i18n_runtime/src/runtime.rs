@@ -9,6 +9,7 @@ use mf2_i18n_core::{
 };
 use mf2_i18n_std::StdFormatBackend;
 
+use crate::batch::{BatchFormatError, BatchFormatter};
 use crate::error::{RuntimeError, RuntimeResult};
 use crate::id_map::IdMap;
 use crate::loader::{load_manifest, parse_sha256};
@@ -271,6 +272,30 @@ impl Runtime {
         let backend =
             StdFormatBackend::new(locale).map_err(|err| RuntimeError::Core(err.to_string()))?;
         self.format_with_backend(locale, key, args, &backend)
+    }
+
+    /// Prepare a native batch for an exact supported locale. Message lookup
+    /// may use the locale's declared parent packs.
+    pub fn prepare_batch(&self, locale: &str) -> Result<BatchFormatter<'_>, BatchFormatError> {
+        let requested =
+            LanguageTag::parse(locale).map_err(|_| BatchFormatError::UnsupportedLocale)?;
+        let locale = self
+            .supported
+            .iter()
+            .find(|tag| tag.normalized() == requested.normalized())
+            .ok_or(BatchFormatError::UnsupportedLocale)?
+            .normalized();
+        let backend =
+            StdFormatBackend::new(locale).map_err(|_| BatchFormatError::UnsupportedLocale)?;
+        let chain = self
+            .catalog_chain_for(locale)
+            .map_err(|_| BatchFormatError::UnsupportedLocale)?;
+        Ok(BatchFormatter {
+            locale,
+            backend,
+            chain,
+            id_map: &self.id_map,
+        })
     }
 
     pub fn format_rich_text(
@@ -637,9 +662,9 @@ fn sha256(bytes: &[u8]) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::{BasicFormatBackend, Runtime, RuntimeParts};
-    use crate::RuntimeError;
     use crate::id_map::IdMap;
     use crate::manifest::{Manifest, PackEntry};
+    use crate::{BatchFormatError, BatchRequest, BatchValue, RuntimeError};
     use mf2_i18n_build::compiler::compile_message;
     use mf2_i18n_build::pack_encode::{PackBuildInput, encode_pack};
     use mf2_i18n_build::parser::parse_message;
@@ -706,6 +731,107 @@ mod tests {
         let args = Args::new();
         let output = runtime.format("en", "home.title", &args).expect("format");
         assert_eq!(output, "hi");
+    }
+
+    #[test]
+    fn local_bundle_formats_the_shared_binding_cases() {
+        use mf2_i18n_build::{NativeModuleBuildOptions, build_native_module};
+
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum FixtureValue {
+            String(String),
+            Boolean(bool),
+            Number(f64),
+        }
+
+        #[derive(serde::Deserialize)]
+        struct Case {
+            locale: String,
+            resolved_locale: String,
+            requests: Vec<(String, BTreeMap<String, FixtureValue>)>,
+            messages: Vec<String>,
+        }
+
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/catalog");
+        let root = temp_dir();
+        let options =
+            NativeModuleBuildOptions::new(fixture.join("mf2_i18n.toml"), &root, "fixture");
+        build_native_module(&options).expect("compile binding fixture");
+        let runtime = Runtime::load_bundle(&root.join("fixture")).expect("load native bundle");
+        let cases: Vec<Case> =
+            serde_json::from_slice(&fs::read(fixture.join("cases.json")).unwrap()).unwrap();
+        for case in cases {
+            let formatter = runtime
+                .prepare_batch(&case.locale)
+                .expect("supported locale");
+            let requests = case.requests.into_iter().map(|(key, arguments)| {
+                let arguments = arguments
+                    .into_iter()
+                    .map(|(name, value)| {
+                        let value = match value {
+                            FixtureValue::String(text) => BatchValue::String(text),
+                            FixtureValue::Boolean(value) => BatchValue::Boolean(value),
+                            FixtureValue::Number(value) => BatchValue::Number(value),
+                        };
+                        (name, value)
+                    })
+                    .collect();
+                Ok(BatchRequest { key, arguments })
+            });
+            assert_eq!(formatter.locale(), case.resolved_locale);
+            assert_eq!(formatter.format(requests).unwrap(), case.messages);
+        }
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn local_bundle_rejects_non_native_pack_locations() {
+        let root = temp_dir();
+        let mut parts = runtime_parts_fixture("home.title", "hi");
+        let entry = parts.manifest.mf2_packs.get_mut("en").unwrap();
+        entry.url = "../missing.mf2pack".to_owned();
+        write_runtime_parts(&root, &parts);
+        assert!(matches!(
+            Runtime::load_bundle(&root),
+            Err(RuntimeError::InvalidManifest(_))
+        ));
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn native_batch_rejects_fallback_locales_and_stops_at_first_error() {
+        let runtime = Runtime::from_parts(runtime_parts_fixture("home.title", "hi")).unwrap();
+        assert!(matches!(
+            runtime.prepare_batch("en-GB"),
+            Err(BatchFormatError::UnsupportedLocale)
+        ));
+        let formatter = runtime.prepare_batch("EN").unwrap();
+        let first = BatchRequest {
+            key: "home.title".into(),
+            arguments: BTreeMap::new(),
+        };
+        let missing = BatchRequest {
+            key: "home.missing".into(),
+            arguments: BTreeMap::new(),
+        };
+        let requests = [Ok(first), Ok(missing)]
+            .into_iter()
+            .chain(std::iter::from_fn(|| {
+                panic!("batch selected an input after the first error")
+            }));
+        assert_eq!(
+            formatter.format(requests),
+            Err(BatchFormatError::MissingMessage { index: 1 })
+        );
+        let invalid = BatchRequest {
+            key: "home.title".into(),
+            arguments: BTreeMap::from([("count".into(), BatchValue::Number(f64::NAN))]),
+        };
+        assert_eq!(
+            formatter.format([Ok(invalid)]),
+            Err(BatchFormatError::InvalidArgument { index: 0 })
+        );
     }
 
     #[test]
@@ -1143,7 +1269,7 @@ mod tests {
         )
         .expect("write manifest");
 
-        let id_map_path = root.join("id_map.json");
+        let id_map_path = root.join("id-map.json");
         fs::write(&id_map_path, &parts.id_map_json).expect("write id map");
         (manifest_path, id_map_path)
     }

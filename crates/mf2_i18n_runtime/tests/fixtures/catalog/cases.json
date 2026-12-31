@@ -1,0 +1,25 @@
+[
+  {
+    "locale": "FR",
+    "resolved_locale": "fr",
+    "requests": [
+      ["demo.greeting", {"name": "Élodie"}],
+      ["demo.greeting", {"name": "李"}],
+      ["demo.item_count", {"count": 0}],
+      ["demo.item_count", {"count": 1}]
+    ],
+    "messages": ["Bonjour Élodie", "Bonjour 李", "Un article", "Un article"]
+  },
+  {
+    "locale": "en",
+    "resolved_locale": "en",
+    "requests": [
+      ["demo.greeting", {"name": "Élodie"}],
+      ["demo.greeting", {"name": "李"}],
+      ["demo.item_count", {"count": 0}],
+      ["demo.item_count", {"count": 1}],
+      ["demo.item_count", {"count": 1234.5}]
+    ],
+    "messages": ["Hello Élodie", "Hello 李", "0 items", "One item", "1,234.5 items"]
+  }
+]
