@@ -19,16 +19,22 @@ class CatalogTests(unittest.TestCase):
         self.bundle = Path(os.environ["MF2_TEST_BUNDLE"])
         self.catalog = Catalog.load(self.bundle)
 
-    def test_formats_repeated_keys_and_locale_specific_plurals(self):
+    def test_shared_binding_cases(self):
+        fixtures = Path(__file__).resolve().parents[3] / "crates/mf2_i18n_runtime/tests/fixtures/catalog"
+        cases = json.loads((fixtures / "cases.json").read_text(encoding="utf-8"))
+        for case in cases:
+            with self.subTest(locale=case["locale"]):
+                requests = [(key, args) for key, args in case["requests"]]
+                self.assertEqual(
+                    self.catalog.format_batch(case["locale"], requests),
+                    (case["resolved_locale"], case["messages"]),
+                )
+
+    def test_python_mapping_arguments(self):
         self.assertEqual(self.catalog.default_locale, "en")
         self.assertEqual(set(self.catalog.supported_locales), {"en", "fr"})
-        names = [("demo.greeting", UserDict(name="Ana")), ("demo.greeting", {"name": "Lee"})]
-        self.assertEqual(self.catalog.format_batch("FR", names), ("fr", ["Bonjour Ana", "Bonjour Lee"]))
-        self.assertEqual(self.catalog.format_batch("en", names), ("en", ["Hello Ana", "Hello Lee"]))
-        count = [("demo.item_count", {"count": 0}), ("demo.item_count", {"count": 1}),
-                 ("demo.item_count", {"count": 1234.5})]
-        self.assertEqual(self.catalog.format_batch("en", count), ("en", ["0 items", "One item", "1,234.5 items"]))
-        self.assertEqual(self.catalog.format_batch("fr", count)[1][:2], ["Un article", "Un article"])
+        request = [("demo.greeting", UserDict(name="Ana"))]
+        self.assertEqual(self.catalog.format_batch("en", request), ("en", ["Hello Ana"]))
 
     def test_failed_batch_is_atomic_and_errors_are_typed(self):
         with self.assertRaises(UnsupportedLocaleError):

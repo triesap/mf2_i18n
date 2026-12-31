@@ -1,12 +1,9 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use mf2_i18n::{
-    Args, LanguageTag, Runtime, RuntimeError, RuntimeParts, StdFormatBackend, Value, load_manifest,
-};
+use mf2_i18n::{BatchFormatError, BatchRequest, BatchValue, LanguageTag, Runtime};
 use pyo3::create_exception;
 use pyo3::exceptions::{PyLookupError, PyValueError};
 use pyo3::prelude::*;
@@ -17,77 +14,58 @@ create_exception!(_native, UnsupportedLocaleError, PyValueError);
 create_exception!(_native, InvalidArgumentError, PyValueError);
 create_exception!(_native, MissingMessageError, PyLookupError);
 
-fn invalid_bundle() -> PyErr {
-    InvalidBundleError::new_err("Invalid or incomplete MF2 bundle")
-}
-
-fn bundle_file(root: &Path, relative: &str) -> PyResult<PathBuf> {
-    let path = root
-        .join(relative)
-        .canonicalize()
-        .map_err(|_| invalid_bundle())?;
-    if !path.starts_with(root) || !path.is_file() {
-        return Err(invalid_bundle());
-    }
-    Ok(path)
-}
-
-fn load_bundle(directory: &Path) -> PyResult<Runtime> {
-    let root = directory.canonicalize().map_err(|_| invalid_bundle())?;
-    let manifest =
-        load_manifest(&bundle_file(&root, "manifest.json")?).map_err(|_| invalid_bundle())?;
-    let id_map = fs::read(bundle_file(&root, "id-map.json")?).map_err(|_| invalid_bundle())?;
-    let mut packs = BTreeMap::new();
-    for (locale, entry) in &manifest.mf2_packs {
-        LanguageTag::parse(locale).map_err(|_| invalid_bundle())?;
-        let relative = format!("packs/{locale}.mf2pack");
-        if entry.url != relative {
-            return Err(invalid_bundle());
-        }
-        let path = bundle_file(&root, &relative)?;
-        if fs::metadata(&path).map_err(|_| invalid_bundle())?.len() != entry.size {
-            return Err(invalid_bundle());
-        }
-        packs.insert(
-            locale.clone(),
-            fs::read(path).map_err(|_| invalid_bundle())?,
-        );
-    }
-    Runtime::from_parts(RuntimeParts::new(manifest, id_map, packs)).map_err(|_| invalid_bundle())
-}
-
 fn invalid_argument() -> PyErr {
     InvalidArgumentError::new_err("Expected MF2 arguments with string keys and scalar values")
 }
 
-fn value(input: &Bound<'_, PyAny>) -> PyResult<Value> {
+fn value(input: &Bound<'_, PyAny>) -> PyResult<BatchValue> {
     if let Ok(boolean) = input.cast_exact::<PyBool>() {
-        return Ok(Value::Bool(boolean.is_true()));
+        return Ok(BatchValue::Boolean(boolean.is_true()));
     }
     if let Ok(string) = input.cast_exact::<PyString>() {
         return string
             .to_str()
-            .map(|text| Value::Str(text.to_owned()))
+            .map(|text| BatchValue::String(text.to_owned()))
             .map_err(|_| invalid_argument());
     }
-    if input.cast_exact::<PyInt>().is_ok() || input.cast_exact::<PyFloat>().is_ok() {
+    if let Ok(float) = input.cast_exact::<PyFloat>() {
+        return Ok(BatchValue::Number(float.value()));
+    }
+    if input.cast_exact::<PyInt>().is_ok() {
         let number = input.extract::<f64>().map_err(|_| invalid_argument())?;
-        if number.is_finite() && input.eq(number).map_err(|_| invalid_argument())? {
-            return Ok(Value::Num(number));
+        if input.eq(number).map_err(|_| invalid_argument())? {
+            return Ok(BatchValue::Number(number));
         }
     }
     Err(invalid_argument())
 }
 
-fn arguments(input: &Bound<'_, PyMapping>) -> PyResult<Args> {
-    let mut args = Args::new();
-    for item in input.items().map_err(|_| invalid_argument())?.iter() {
-        let (name, input) = item
-            .extract::<(String, Bound<'_, PyAny>)>()
-            .map_err(|_| invalid_argument())?;
-        args.insert(name, value(&input)?);
+fn arguments(input: &Bound<'_, PyMapping>) -> PyResult<BTreeMap<String, BatchValue>> {
+    input
+        .items()
+        .map_err(|_| invalid_argument())?
+        .iter()
+        .map(|item| {
+            let (name, input) = item
+                .extract::<(String, Bound<'_, PyAny>)>()
+                .map_err(|_| invalid_argument())?;
+            Ok((name, value(&input)?))
+        })
+        .collect()
+}
+
+fn batch_error(error: BatchFormatError) -> PyErr {
+    match error {
+        BatchFormatError::UnsupportedLocale => {
+            UnsupportedLocaleError::new_err("Locale is not supported by the MF2 bundle")
+        }
+        BatchFormatError::MissingMessage { .. } => {
+            MissingMessageError::new_err("MF2 message key is missing")
+        }
+        _ => InvalidArgumentError::new_err(
+            "Failed to format an MF2 message with the supplied arguments",
+        ),
     }
-    Ok(args)
 }
 
 #[pyclass(module = "mf2_i18n._native", frozen)]
@@ -99,7 +77,9 @@ struct Catalog {
 impl Catalog {
     #[staticmethod]
     fn load(py: Python<'_>, bundle_dir: PathBuf) -> PyResult<Self> {
-        let runtime = py.detach(|| load_bundle(&bundle_dir))?;
+        let runtime = py
+            .detach(|| Runtime::load_bundle(&bundle_dir))
+            .map_err(|_| InvalidBundleError::new_err("Invalid or incomplete MF2 bundle"))?;
         Ok(Self { runtime })
     }
 
@@ -122,34 +102,20 @@ impl Catalog {
         locale: &str,
         requests: &Bound<'_, PyAny>,
     ) -> PyResult<(String, Vec<String>)> {
-        let unsupported =
-            || UnsupportedLocaleError::new_err("Locale is not supported by the MF2 bundle");
-        let locale = LanguageTag::parse(locale).map_err(|_| unsupported())?;
-        let locale = locale.normalized();
-        if !self.supported_locales().contains(&locale) {
-            return Err(unsupported());
-        }
-        let backend = StdFormatBackend::new(locale).map_err(|_| unsupported())?;
+        let formatter = self.runtime.prepare_batch(locale).map_err(batch_error)?;
         let requests = requests
             .extract::<Vec<(String, Bound<'_, PyMapping>)>>()
             .map_err(|_| invalid_argument())?;
-        let texts = requests
+        let requests = requests
             .into_iter()
-            .map(|(key, input)| {
-                let args = arguments(&input)?;
-                self.runtime
-                    .format_with_backend(locale, &key, &args, &backend)
-                    .map_err(|err| match err {
-                        RuntimeError::MissingMessage(_) => {
-                            MissingMessageError::new_err("MF2 message key is missing")
-                        }
-                        _ => InvalidArgumentError::new_err(
-                            "Failed to format an MF2 message with the supplied arguments",
-                        ),
-                    })
-            })
-            .collect::<PyResult<Vec<_>>>()?;
-        Ok((locale.to_owned(), texts))
+            .enumerate()
+            .map(|(index, (key, input))| {
+                let arguments =
+                    arguments(&input).map_err(|_| BatchFormatError::InvalidArgument { index })?;
+                Ok(BatchRequest { key, arguments })
+            });
+        let texts = formatter.format(requests).map_err(batch_error)?;
+        Ok((formatter.locale().to_owned(), texts))
     }
 }
 
