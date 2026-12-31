@@ -1,0 +1,17 @@
+[build-system]
+requires = ["maturin>=1.12,<2"]
+build-backend = "maturin"
+
+[project]
+name = "mf2-i18n"
+version = "0.1.0"
+description = "Python bindings for the mf2_i18n compiled catalog runtime"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-APACHE", "LICENSE-MIT"]
+
+[tool.maturin]
+python-source = "src"
+module-name = "mf2_i18n._native"
+locked = true

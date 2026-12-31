@@ -1,0 +1,4 @@
+{
+  "greeting": "Hello { $name }",
+  "item_count": "{ $count :plural -> [one] {One item} *[other] {{ $count :number } items} }"
+}

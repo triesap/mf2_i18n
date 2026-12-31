@@ -1,0 +1,19 @@
+[package]
+name = "mf2_i18n_python"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+mf2_i18n = { path = "../../crates/mf2_i18n", default-features = false, features = ["runtime"] }
+pyo3 = { version = "0.28", features = ["abi3-py312"] }

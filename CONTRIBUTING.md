@@ -20,6 +20,8 @@ This repository contains Rust and pnpm workspaces. Typical tasks:
 - `pnpm install --frozen-lockfile`
 - `pnpm run test:js`
 
+Language bindings are maintained under [bindings/](bindings/README.md).
+
 ## Documentation
 
 - keep `README.md` short and crates.io-focused

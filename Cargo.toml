@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "bindings/python",
     "crates/mf2_i18n",
     "crates/mf2_i18n_build",
     "crates/mf2_i18n_cli",

@@ -58,3 +58,6 @@ node_modules/
 
 # Local tooling
 /tmp/
+/bindings/python/.venv/
+/bindings/python/dist/
+__pycache__/
